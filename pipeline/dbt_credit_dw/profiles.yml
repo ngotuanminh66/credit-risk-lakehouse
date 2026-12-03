@@ -1,0 +1,13 @@
+credit_dw_profile:
+  target: dev # The default target profile to use if not passed as an argument
+  outputs: 
+    dev: 
+      type: postgres # The type of data warehouse to use
+      host: "{{ env_var('DBT_POSTGRES_HOST', 'postgres') }}" # The host name of the data warehouse
+      port: "{{ env_var('DBT_POSTGRES_PORT', '5432') | as_number }}" # The port number of the data warehouse
+      user: "{{ env_var('DBT_POSTGRES_USER', 'dw_admin') }}" # The user name of the data warehouse
+      password: "{{ env_var('DBT_POSTGRES_PASSWORD') }}" # The password of the data warehouse
+      dbname: "{{ env_var('DBT_POSTGRES_DBNAME', 'credit_dw') }}" # The name of the database to use
+      schema: "{{ env_var('DBT_POSTGRES_SCHEMA', 'staging') }}" # The default schema to use
+      threads: 4 # The number of threads to use for running dbt commands
+      keepalives_idle: 240 # The number of seconds to wait before sending a keep-alive message

@@ -1,0 +1,7 @@
+# FILE: docker-compose.yml (Root Aggregator)
+name: credit-risk-lakehouse
+
+include:
+  - path: ./infrastructure/docker-compose.infra.yml
+  - path: ./infrastructure/docker-compose.airflow.yml
+  # - path: ./infrastructure/docker-compose.simulator.yml

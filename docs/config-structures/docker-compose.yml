@@ -1,0 +1,9 @@
+# ==============================================================================
+# ROOT DOCKER COMPOSE (Gộp toàn bộ Full Flow: Infra + Airflow + Simulator)
+# Đặt tại: docker-compose.yml (Root của dự án)
+# ==============================================================================
+
+include:
+  - infrastructure/docker-compose.infra.yml
+  - infrastructure/docker-compose.airflow.yml
+  - infrastructure/docker-compose.simulator.yml

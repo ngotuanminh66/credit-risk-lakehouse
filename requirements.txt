@@ -1,0 +1,5 @@
+-r simulator/requirements.txt
+pyspark>=3.5.0
+PyYAML>=6.0.1
+chispa>=0.11.1
+dbt-postgres>=1.8.0

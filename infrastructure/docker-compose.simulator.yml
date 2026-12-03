@@ -1,0 +1,28 @@
+# FILE: infrastructure/docker-compose.simulator.yml
+services:
+  traffic-simulator:
+    image: python:3.11-slim
+    container_name: credit-traffic-simulator
+    profiles:
+      - simulator
+    depends_on:
+      - postgres
+    working_dir: /app
+    environment:
+      - DB_HOST=postgres-oltp
+      - DB_PORT=5432
+      - DB_NAME=core_banking
+      - DB_USER=bank_admin
+      - DB_PASSWORD=bank_password
+      - TARGET_MB_PER_DAY=100.0
+      - SPEED_MULTIPLIER=1.0
+      - TZ=Asia/Ho_Chi_Minh
+    command: >
+      sh -c "pip install --no-cache-dir psycopg2-binary &&
+      python -u main.py"
+    volumes:
+      - ../simulator:/app
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 96m
+    restart: unless-stopped

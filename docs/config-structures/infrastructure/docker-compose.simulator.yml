@@ -1,0 +1,32 @@
+# ==============================================================================
+# SIMULATOR DOCKER COMPOSE (Alpine Python ~50MB RAM)
+# Đặt tại: infrastructure/docker-compose.simulator.yml
+# ==============================================================================
+
+services:
+  simulator:
+    build:
+      context: ../simulator
+      dockerfile: Dockerfile
+    container_name: crl-simulator
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${OLTP_DB:-oltp}
+      DB_USER: ${POSTGRES_USER:-de_admin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-de_password_2026}
+      RATE_LIMIT_MB_PER_DAY: ${SIMULATOR_RATE_LIMIT_MB_PER_DAY:-10}
+    deploy:
+      resources:
+        limits:
+          memory: 80M
+          cpus: '0.5'
+    networks:
+      - lakehouse-net
+
+networks:
+  lakehouse-net:
+    external: true

@@ -1,0 +1,23 @@
+{
+  "name": "credit-risk-oltp-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "plugin.name": "pgoutput",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "de_admin",
+    "database.password": "de_password_2026",
+    "database.dbname": "oltp",
+    "topic.prefix": "core_banking",
+    "table.include.list": "public.*",
+    "slot.name": "debezium_oltp_slot",
+    "publication.name": "dbz_oltp_publication",
+    "publication.autocreate.mode": "all_tables",
+    "tombstones.on.delete": "false",
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "connect",
+    "max.batch.size": "512",
+    "max.queue.size": "2048",
+    "poll.interval.ms": "1000"
+  }
+}

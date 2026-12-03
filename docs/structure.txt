@@ -1,0 +1,109 @@
+credit-risk-lakehouse/
+├── .github/
+│   └── workflows/
+│       ├── pipeline-ci.yml                 # Test Spark, dbt, sqlfluff cho Data Pipeline
+│       └── simulator-ci.yml                # Lint và test độc lập cho Simulator
+│
+├── simulator/                              # ===================================================
+│   │                                       # MODULE 1: CORE BANKING OLTP TRAFFIC SIMULATOR
+│   │                                       # (Độc lập 100%, coi như external microservice)
+│   │                                       # ===================================================
+│   ├── Dockerfile                          # Image Python siêu nhẹ (Alpine, ~50MB RAM)
+│   ├── requirements.txt                    # Chỉ chứa psycopg2-binary, pydantic, faker
+│   ├── main.py                             # Entrypoint điều khiển vòng lặp token bucket
+│   ├── config.py                           # Cấu hình DB connection, rate limit (MB/ngày)
+│   ├── generators/                         # Module sinh dữ liệu cho từng nhóm thực thể
+│   │   ├── __init__.py
+│   │   ├── customer_generator.py           # Sinh customers, addresses, employment, KYC
+│   │   ├── loan_generator.py               # Sinh applications, contracts, schedules, TSĐB
+│   │   ├── transaction_generator.py        # Sinh thu nợ, trừ tiền CASA, bút toán đảo
+│   │   └── risk_generator.py               # Nhảy DPD, đổi nhóm nợ 1-5, mở collection
+│   ├── scripts/
+│   │   └── seed_reference_data.py          # Script nạp mồi provinces, branches, products
+│   └── tests/
+│       └── test_generators.py              # Test tính toàn vẹn khóa ngoại trước khi insert
+│
+├── pipeline/                               # ===================================================
+│   │                                       # MODULE 2: DATA LAKEHOUSE PLATFORM PIPELINE
+│   │                                       # (Hạ tầng lưu trữ, xử lý, mô hình hóa & điều phối)
+│   │                                       # ===================================================
+│   ├── airflow/                            # TẦNG ORCHESTRATION
+│   │   ├── dags/
+│   │   │   ├── hourly_lakehouse_etl_dag.py # DAG điều phối chạy mỗi giờ
+│   │   │   ├── daily_eod_cob_dag.py        # DAG khóa sổ cuối ngày (EOD 23:55)
+│   │   │   ├── nightly_reconciliation_dag.py # DAG đối soát mã băm lúc 01:00 AM
+│   │   │   └── daily_hdfs_compaction_dag.py# DAG gộp small files lúc 02:00 AM
+│   │   ├── plugins/                        # Custom Airflow Operators / Sensors
+│   │   └── Dockerfile
+│   │
+│   ├── spark_jobs/                         # TẦNG TÍNH TOÁN & XỬ LÝ (SPARK ENGINE)
+│   │   ├── common/                         # Module dùng chung cho các Spark jobs
+│   │   │   ├── __init__.py
+│   │   │   ├── spark_session.py            # Builder cấu hình Spark session theo tỷ lệ
+│   │   │   ├── pii_catalog_reader.py       # Tự động đọc COMMENT ON COLUMN từ Postgres
+│   │   │   └── config_loader.py            # Parser đọc tables.yml
+│   │   ├── streaming/                      # Spark Structured Streaming Jobs
+│   │   │   └── stream_cdc_kafka_to_hdfs.py # Đọc Kafka -> HDFS Raw CDC (AvailableNow)
+│   │   ├── batch/                          # Spark Batch Processing Jobs
+│   │   │   ├── extract_jdbc_to_hdfs_raw.py # Đọc Inc/Full JDBC -> HDFS Raw
+│   │   │   ├── transform_raw_to_processed.py # Khử trùng LSN, băm SHA-256 PII, ghi vault
+│   │   │   ├── reconcile_and_load_staging.py # Đối soát CASA vs Vay, load DW Staging
+│   │   │   ├── nightly_hash_reconciliation.py# Job đối soát băm 7 ngày nguồn vs DW
+│   │   │   └── compact_hdfs_raw_files.py   # Job gộp file Parquet chống tràn NameNode
+│   │   └── tests/                          # Unit Test cho PySpark
+│   │       ├── conftest.py
+│   │       ├── test_cdc_dedup.py           # Test logic khử trùng Window bằng Chispa
+│   │       └── test_pii_masking.py         # Test logic băm PII từ catalog
+│   │
+│   ├── dbt_credit_dw/                      # TẦNG MODELING & SERVING WAREHOUSE
+│   │   ├── dbt_project.yml
+│   │   ├── profiles.yml
+│   │   ├── models/
+│   │   │   ├── staging/                    # Views đọc trực tiếp từ schema staging
+│   │   │   │   ├── schema.yml
+│   │   │   │   ├── stg_customers.sql
+│   │   │   │   ├── stg_loan_contracts.sql
+│   │   │   │   └── stg_loan_repayments.sql
+│   │   │   └── marts/                      # Serving Layer (Star Schema)
+│   │   │       ├── core/                   # Dimensions (dim_customers, dim_products...)
+│   │   │       │   ├── dim_customers_scd2.sql
+│   │   │       │   └── dim_branches.sql
+│   │   │       └── credit_risk/            # Facts & Analytics
+│   │   │           ├── fact_loan_repayments.sql      # Point-in-time join
+│   │   │           └── fact_loan_daily_snapshot.sql  # Chụp dư nợ, DPD, NPL hằng ngày
+│   │   ├── snapshots/                      # Tự động hóa SCD Type 2
+│   │   │   ├── snp_customers.sql           # Theo dõi credit_score, worst_debt_group
+│   │   │   ├── snp_loan_contracts.sql      # Theo dõi contract_status, debt_group
+│   │   │   └── snp_customer_employment.sql # Theo dõi thu nhập monthly_income
+│   │   └── tests/                          # Custom Data Quality Tests
+│   │       └── assert_positive_repayments.sql
+│   │
+│   └── configs/                            # CẤU HÌNH HẠ TẦNG PIPELINE
+│       ├── tables.yml                      # Central metadata cho 17 bảng
+│       ├── debezium-pg-connector.json      # Cấu hình CDC plugin đọc WAL
+│       ├── spark-defaults.conf             # Tham số tỉ lệ thu nhỏ 1:1000 cho Spark
+│       └── hadoop.env                      # Biến môi trường Block 1MB cho HDFS
+│
+├── infrastructure/                         # ===================================================
+│   │                                       # MODULE 3: HẠ TẦNG RUNTIME DOCKER & DATABASE DDLS
+│   │                                       # ===================================================
+│   ├── sql/
+│   │   ├── 01_init_oltp_17_tables.sql      # DDL 17 bảng Core Banking + PII tags
+│   │   ├── 02_init_dw_schemas.sql          # DDL etl_control, staging, credit_marts
+│   │   └── 03_create_pii_catalog_view.sql  # View truy vấn system catalog pg_description
+│   ├── jars/
+│   │   └── postgresql-42.7.3.jar           # Driver JDBC cho Spark
+│   ├── docker-compose.infra.yml            # Postgres (OLTP + DW), Kafka, Debezium, HDFS, Spark
+│   ├── docker-compose.airflow.yml          # Airflow Webserver, Scheduler, Triggerer
+│   └── docker-compose.simulator.yml        # Service chạy riêng cho simulator container
+│
+├── docs/                                   # TÀI LIỆU VẬN HÀNH & PHỎNG VẤN
+│   ├── architecture_decision_records/      # ADR: Tại sao chọn Kafka KRaft, tại sao băm PII
+│   ├── runbook.md                          # Hướng dẫn xử lý sự cố đứt gãy pipeline, LSN lag
+│   └── sql_tuning.md                       # Kế hoạch thực thi EXPLAIN ANALYZE trước/sau index
+│
+├── docker-compose.yml                      # Compose tổng (gộp các compose file qua include/extends)
+├── Makefile                                # CLI tiện ích: make up, make sim, make test, make dbt
+├── .env.example
+├── .gitignore
+└── README.md

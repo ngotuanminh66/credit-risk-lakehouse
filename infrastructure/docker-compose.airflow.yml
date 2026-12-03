@@ -1,0 +1,43 @@
+# FILE: infrastructure/docker-compose.airflow.yml
+services:
+  airflow:
+    image: apache/airflow:2.9.1-python3.11
+    container_name: credit-airflow-orchestrator
+    ports:
+      - "8085:8080"
+    depends_on:
+      - postgres
+      - spark
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow_user:airflow_password@postgres:5432/airflow_meta
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - AIRFLOW__CORE__PARALLELISM=4
+      - AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG=4
+      - AIRFLOW__CORE__DEFAULT_TIMEZONE=Asia/Ho_Chi_Minh
+      - AIRFLOW__WEBSERVER__WORKERS=1
+      - AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL=30
+      - AIRFLOW_CONN_POSTGRES_OLTP=postgresql://bank_admin:bank_password@postgres-oltp:5432/core_banking
+      - AIRFLOW_CONN_POSTGRES_DW=postgresql://dw_admin:dw_password@postgres-dw:5432/credit_dw
+      - AIRFLOW_CONN_SPARK_DEFAULT=spark://spark:7077
+      - DBT_TARGET=dev
+      - DBT_POSTGRES_HOST=${DBT_POSTGRES_HOST:-postgres}
+      - DBT_POSTGRES_PORT=${DBT_POSTGRES_PORT:-5432}
+      - DBT_POSTGRES_DBNAME=${DBT_POSTGRES_DBNAME:-credit_dw}
+      - DBT_POSTGRES_USER=${DBT_POSTGRES_USER:-dw_admin}
+      - DBT_POSTGRES_PASSWORD=${DBT_POSTGRES_PASSWORD}
+      - DBT_POSTGRES_SCHEMA=${DBT_POSTGRES_SCHEMA:-staging}
+      - DBT_PROFILES_DIR=/opt/airflow/dbt_credit_dw
+
+    command: >
+      bash -c "pip install --no-cache-dir dbt-postgres && airflow db migrate && airflow users create --username admin --firstname Minh --lastname Ngo --role Admin --email admin@bank.vn --password admin || true && (airflow scheduler &) && exec airflow webserver"
+    volumes:
+      - ../pipeline/airflow/dags:/opt/airflow/dags
+      - ../pipeline/airflow/logs:/opt/airflow/logs
+      - ../pipeline/airflow/plugins:/opt/airflow/plugins
+      - ../pipeline/dbt_credit_dw:/opt/airflow/dbt_credit_dw
+      - ../pipeline/configs:/opt/configs:ro
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 896m
+    restart: unless-stopped

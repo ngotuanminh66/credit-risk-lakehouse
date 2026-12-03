@@ -1,0 +1,417 @@
+================================================================================
+
+LỘ TRÌNH TRIỂN KHAI HỆ THỐNG DATA ENGINEERING (CREDIT RISK DATA LAKEHOUSE)
+
+Phiên bản: Đầy đủ Flow ELT End-to-End (Tối ưu cho 16GB RAM / SSD 300MB/s / WSL 2)
+
+================================================================================
+
+
+
+SƠ ĐỒ TỔNG QUAN FLOW ELT (7 BƯỚC):
+
+
+
+[ Bước 1: Unified Postgres (3 DB) & Docker ] ──► Output: 3 DB riêng, 17 bảng + system_state, v_pii_catalog, RBAC
+
+                     │
+
+[ Bước 2: Simulator 17 Bảng + Debezium CDC ] ──► Output: Simulator ~100MB/ngày, Debezium RUNNING, 11 topic Kafka
+
+                     │
+
+[ Bước 3: Ingestion Layer + Control-Plane  ] ──► Output: Parquet đủ ở /raw/{cdc,inc,full}, cập nhật watermark & log
+
+                     │
+
+[ Bước 4: Dynamic PII Masking & Processed  ] ──► Output: /processed/ sạch PII, /pii_vault/ cô lập, Chispa test PASS
+
+                     │
+
+[ Bước 5: Staging, PII Vault, dbt & RBAC   ] ──► Output: Staging & Vault nạp đủ, dbt SCD2/Marts/Test PASS, RBAC chuẩn
+
+                     │
+
+[ Bước 6: Nightly Reconcile & Compaction   ] ──► Output: Log đối soát 0 lệch, Self-Healing resync_queue, gộp file HDFS
+
+                     │
+
+[ Bước 7: Airflow Orchestration & Delivery ] ──► Output: 2 DAGs (Hourly & Nightly) chạy xanh tự động, CI & Docs xong
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 1: Khởi tạo Hạ tầng Docker & Unified PostgreSQL (3 DBs, 17 Bảng + PII)
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Tách cấu hình thành 3 file Docker Compose trong thư mục `infrastructure/`:
+
+    * `docker-compose.infra.yml` (Postgres, Kafka KRaft, Debezium, HDFS, Spark)
+
+    * `docker-compose.airflow.yml` (Airflow LocalExecutor)
+
+    * `docker-compose.simulator.yml` (Traffic Simulator gắn profile `simulator`)
+
+    Và gom lại qua chỉ thị `include:` tại file `docker-compose.yml` ở thư mục gốc.
+
+  + Gộp 3 Logical Databases vào chung 1 container `credit-postgres` (PostgreSQL 16,
+
+    gắn network aliases `postgres-oltp` và `postgres-dw`) với 3 file SQL độc lập:
+
+    * `01_init_oltp_17_tables.sql`: Tạo user `bank_admin`, DB `core_banking`,
+
+      bảng `system_state`, 17 bảng nghiệp vụ, `COMMENT ON COLUMN ... IS 'PII:high'`
+
+      và view `public.v_pii_catalog`.
+
+    * `02_init_dw_schemas.sql`: Tạo user `dw_admin`, DB `credit_dw`, các schema
+
+      (`etl_control`, `staging`, `pii_vault`, `credit_marts`), các bảng điều khiển
+
+      (`watermark`, `batch_run_log`, `reconciliation_log`, `resync_queue`) và phân
+
+      quyền RBAC (`bi_analyst_role`, `compliance_auditor_role`).
+
+    * `03_init_airflow_meta.sql`: Tạo user `airflow_user`, DB `airflow_meta`,
+
+      cấp quyền schema `public` và tắt `synchronous_commit = off` để giảm áp lực SSD.
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Chạy lệnh `\l` trên `credit-postgres` hiển thị đủ 3 database với 3 owner riêng:
+
+    $ docker exec -it credit-postgres psql -U postgres -c "\l"
+
+  + Chạy `\dt public.*` trên `core_banking` hiển thị đủ 17 bảng nghiệp vụ + `system_state`.
+
+  + Truy vấn PII Catalog trả về đầy đủ các cột nhạy cảm:
+
+    $ docker exec -it credit-postgres psql -U bank_admin -d core_banking -c "SELECT * FROM public.v_pii_catalog;"
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 2: Simulator 17 Bảng & Kích hoạt Debezium CDC sang Kafka
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Vận hành module `simulator/` (đã hoàn thiện) khởi tạo danh mục `provinces`,
+
+    `staff`, `branches`, `loan_products`, `debt_group_rules` và sinh giao dịch
+
+    liên kết đúng khóa ngoại 17 bảng (bao gồm sửa nhóm nợ và xóa cứng GDPR).
+
+  + Đăng ký Debezium Connector (`pipeline/configs/debezium-pg-connector.json`)
+
+    đọc WAL từ `core_banking` cho 11 bảng CDC (`system_state`, `staff`, `customers`,
+
+    `customer_addresses`, `customer_employment`, `credit_assessments`, `accounts`,
+
+    `loan_applications`, `loan_contracts`, `collaterals`, `collection_cases`).
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Simulator chạy ổn định với log đạt ngưỡng giả lập ~100 MB/ngày.
+
+  + Kiểm tra Debezium Connector ở trạng thái RUNNING:
+
+    $ curl -s http://localhost:8083/connectors/core-banking-postgres-cdc/status
+
+  + Kiểm tra Kafka topic `bank_cdc.public.customers` có đầy đủ payload `before`,
+
+    `after` và mã thứ tự `source.lsn`.
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 3: Xây dựng Ingestion Layer (HDFS Raw) & Control-Plane (Watermark/Logging)
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Hoàn thiện file cấu hình trung tâm `pipeline/configs/tables.yml` cho toàn bộ
+
+    18 bảng (11 bảng CDC, 3 bảng Incremental, 4 bảng Full Reload).
+
+  + Chạy job Spark Structured Streaming `stream_cdc_kafka_to_hdfs.py`
+
+    (`availableNow=True`) đọc 11 topic CDC ghi xuống `/datalake/raw/cdc/{table}/`
+
+    kèm HDFS Checkpoint tại `/datalake/_checkpoints/cdc/{table}`.
+
+  + Chạy job Spark Batch JDBC `extract_jdbc_to_hdfs_raw.py` nạp:
+
+    * 3 bảng Incremental (`loan_schedules`, `account_transactions`, `loan_repayments`)
+
+      có `lookback_hours: 2` để bắt dữ liệu đến trễ vào `/datalake/raw/inc/{table}/`.
+
+    * 4 bảng Full (`provinces`, `debt_group_rules`, `branches`, `loan_products`)
+
+      vào `/datalake/raw/full/{table}/`.
+
+  + Tích hợp Control-Plane bằng `psycopg2` (tách khỏi Data-plane của Spark):
+
+    * Tự động UPSERT mốc thời gian mới nhất vào `etl_control.watermark`.
+
+    * Ghi nhận tiến độ (`RUNNING`, `SUCCESS`, `FAILED`) vào `etl_control.batch_run_log`
+
+      qua module dùng chung `pipeline/spark_jobs/common/etl_logger.py`.
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Kiểm tra HDFS hiển thị đủ file `.snappy.parquet` ở cả 3 thư mục:
+
+    $ docker exec -it credit-hdfs-namenode hdfs dfs -ls /datalake/raw/cdc/
+
+    $ docker exec -it credit-hdfs-namenode hdfs dfs -ls /datalake/raw/inc/
+
+    $ docker exec -it credit-hdfs-namenode hdfs dfs -ls /datalake/raw/full/
+
+  + Truy vấn `etl_control.watermark` và `etl_control.batch_run_log` trên `credit_dw`
+
+    thấy dữ liệu mốc thời gian và số dòng đã xử lý được cập nhật chính xác.
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 4: Metadata-Driven Processing, Dynamic PII Masking & Unit Test (Chispa)
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Hoàn thiện job PySpark `transform_raw_to_processed.py`:
+
+    * Đọc động danh sách cột `PII:high` qua JDBC từ `public.v_pii_catalog`.
+
+    * Khử trùng lặp bản ghi CDC theo `change_seq_lsn` và `source_ts_ms` mới nhất;
+
+      gắn cờ `is_deleted` đối với các sự kiện xóa cứng (`op == 'd'`).
+
+    * Tách riêng dữ liệu nhạy cảm nguyên bản (chỉ lấy bản ghi `op != 'd'`) ghi vào
+
+      vùng cô lập `/datalake/pii_vault/{table}/`.
+
+    * Băm `SHA-256(col + salt)` các cột PII, xóa bỏ cột JSON thô (`before_json`,
+
+      `after_json`) để chống rò rỉ plaintext, sau đó ghi vào `/datalake/processed/{table}/`.
+
+    * Ghi log trạng thái từng bảng vào `etl_control.batch_run_log`.
+
+  + Hoàn thiện bộ Unit Test `pipeline/spark_jobs/tests/test_pii_and_dedup.py`
+
+    bằng `pytest` + `chispa` kiểm thử: băm SHA-256 kèm salt, xử lý giá trị NULL,
+
+    cô lập `pii_vault` và khử trùng CDC.
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Chạy `pytest` trong container Spark báo 100% PASSED:
+
+    $ docker exec -it credit-spark-engine pytest /opt/spark_jobs/tests/test_pii_and_dedup.py -v
+
+  + Kiểm tra Parquet tại `/datalake/processed/customers/` xác nhận các cột PII đã
+
+    được mã hóa hex SHA-256, không còn plaintext và không còn cột `after_json`.
+
+  + Thư mục `/datalake/pii_vault/customers/` lưu trữ tách biệt dữ liệu định danh gốc.
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 5: Nạp Staging & PII Vault, Đối soát Sổ cái, Modeling dbt & Kiểm chứng RBAC
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Viết job PySpark `reconcile_and_load_staging.py`:
+
+    * Đối soát chéo số dư CASA (`account_transactions`) với tổng tiền thu nợ
+
+      (`loan_repayments`) ở mức batch.
+
+    * Nạp toàn bộ dữ liệu sạch từ `/datalake/processed/` vào schema `staging` của
+
+      `credit_dw` (`truncate=true`, `coalesce=4`).
+
+    * Nạp dữ liệu định danh từ `/datalake/pii_vault/` vào schema `pii_vault` của
+
+      `credit_dw`.
+
+  + Hoàn thiện dự án `pipeline/dbt_credit_dw`:
+
+    * `dbt snapshot`: Xây dựng `snp_customers` (SCD Type 2 theo dõi `credit_score`,
+
+      `worst_debt_group`, `kyc_status`, `customer_segment`, `invalidate_hard_deletes=true`).
+
+    * `dbt run`: Xây dựng `dim_customers_scd2` (nối địa chỉ, nghề nghiệp, tỉnh thành),
+
+      `fact_loan_repayments` (Point-in-time Join lấy đúng nhóm nợ tại thời điểm trả),
+
+      và `fact_loan_daily_snapshot` (tính DPD, cờ nợ xấu `is_npl`, trích lập dự phòng).
+
+    * `dbt test`: Kiểm tra toàn vẹn dữ liệu (`not_null`, `unique`, `relationships`,
+
+      `accepted_values`).
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Chạy `dbt test` trả về `WARN=0 ERROR=0`.
+
+  + Truy vấn các bảng Marts trong schema `credit_marts` hiển thị đúng báo cáo phân
+
+    loại dư nợ theo 5 nhóm nợ và theo chi nhánh/tỉnh thành.
+
+  + Kiểm chứng RBAC trên `credit_dw`:
+
+    * Role `bi_analyst_role`: Đọc thành công `credit_marts`, bị từ chối (`permission denied`)
+
+      khi truy vấn `pii_vault`.
+
+    * Role `compliance_auditor_role`: Đọc thành công dữ liệu tra cứu tại `pii_vault`.
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 6: Nightly Reconciliation Safety Net, Self-Healing & HDFS Compaction
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Viết script `reconcile_nightly_hash.py`: Quét toàn bộ bản ghi phát sinh trong
+
+    7 ngày gần nhất trên `core_banking`, so sánh tổng dòng, tổng tiền và mã băm
+
+    từng dòng (row-level hash) với trạng thái tương ứng trong `credit_dw`. Ghi kết
+
+    quả vào `etl_control.reconciliation_log`.
+
+  + Xây dựng cơ chế tự phục hồi (Self-Healing):
+
+    * Nếu `hash_mismatch_count > 0`, tự động đẩy danh sách khóa chính bị lệch vào
+
+      bảng `etl_control.resync_queue` với `status = 'PENDING'`.
+
+    * Viết script `resync_mismatched_records.py` đọc hàng đợi `resync_queue`, trích
+
+      xuất bù trực tiếp các bản ghi lệch từ `core_banking` sang `credit_dw` và cập
+
+      nhật trạng thái thành `RESYNCED`.
+
+  + Viết script `compact_hdfs_raw_files.py`: Gộp 24 thư mục phân vùng giờ của ngày
+
+    hôm trước trên `/datalake/raw/` thành 1–2 file Parquet lớn (~2MB theo tỉ lệ
+
+    thu nhỏ) để tránh lỗi small files và tối ưu RAM cho HDFS NameNode.
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Bảng `etl_control.reconciliation_log` ghi nhận `status = 'PASSED'` và
+
+    `hash_mismatch_count = 0`.
+
+  + Test kịch bản lỗi giả lập: Cố tình sửa 1 bản ghi trên OLTP không qua CDC để
+
+    chứng minh hệ thống phát hiện lệch -> đẩy vào `resync_queue` -> tự đồng bộ bù.
+
+  + Thư mục HDFS Raw ngày hôm trước đã được gộp gọn số lượng file Parquet.
+
+
+
+
+
+--------------------------------------------------------------------------------
+
+BƯỚC 7: Orchestration bằng Apache Airflow (2 DAGs) & Đóng gói Portfolio
+
+--------------------------------------------------------------------------------
+
+- Nội dung thực hiện:
+
+  + Khởi chạy container Airflow (`docker compose up -d airflow`) kết nối vào DB
+
+    `airflow_meta` (`LocalExecutor`, tự động tiêm sẵn Connections qua biến môi trường).
+
+  + Xây dựng 2 DAGs trong `pipeline/airflow/dags/`:
+
+    1. `hourly_credit_lakehouse_pipeline.py` (Lịch chạy: `@hourly`):
+
+       - Chạy song song 2 nhánh Ingestion: `stream_cdc_kafka_to_hdfs` //
+
+         `extract_jdbc_to_hdfs_raw` (truyền `{{ data_interval_start }}`, `{{ data_interval_end }}`).
+
+       - Nối tiếp: `transform_raw_to_processed` -> `reconcile_and_load_staging`
+
+         (kèm nạp `pii_vault`) -> `dbt_snapshot_scd2` -> `dbt_run_marts` -> `dbt_test`.
+
+    2. `nightly_maintenance_and_reconcile_dag.py` (Lịch chạy: `0 2 * * *`):
+
+       - Chạy `reconcile_nightly_hash`.
+
+       - Rẽ nhánh (`BranchPythonOperator`): Nếu có bản ghi `PENDING` trong
+
+         `resync_queue` thì chạy `resync_mismatched_records`, ngược lại bỏ qua.
+
+       - Chạy `compact_hdfs_raw_files`.
+
+  + Đóng gói Portfolio chuyên nghiệp:
+
+    * Viết `README.md` kèm sơ đồ kiến trúc, hướng dẫn chạy nhanh và phân tích các
+
+      quyết định kỹ thuật (Trade-offs tối ưu 16GB RAM / SSD 300MB/s).
+
+    * Viết `docs/sql_tuning.md` lưu lại kết quả tối ưu truy vấn (`EXPLAIN ANALYZE`).
+
+    * Thiết lập GitHub Actions CI tự động chạy `pytest` + `chispa` và `dbt parse`.
+
+
+
+- Output kiểm chứng (Deliverables):
+
+  + Truy cập Airflow Web UI (`http://localhost:8085`), kích hoạt chạy end-to-end
+
+    cả 2 DAG đều hiển thị xanh 100% (Success) không cần thao tác CLI thủ công.
+
+  + GitHub Actions CI pass xanh trên mỗi lần push code.
+
+  + Repository hoàn chỉnh, sẵn sàng đưa vào CV ứng tuyển vị trí Data Engineer
+
+    mảng Ngân hàng / Tài chính.

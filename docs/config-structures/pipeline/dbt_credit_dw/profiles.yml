@@ -1,0 +1,18 @@
+# ==============================================================================
+# DBT PROFILES (Trỏ vào database `dw`, mặc định ở schema `staging` & `credit_marts`)
+# Đặt tại: pipeline/dbt_credit_dw/profiles.yml
+# ==============================================================================
+
+dbt_credit_dw:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', 'postgres') }}"
+      user: "{{ env_var('POSTGRES_USER', 'de_admin') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD', 'de_password_2026') }}"
+      port: 5432
+      dbname: "{{ env_var('DW_DB', 'dw') }}"
+      schema: credit_marts
+      threads: 2
+      keepalives_idle: 0

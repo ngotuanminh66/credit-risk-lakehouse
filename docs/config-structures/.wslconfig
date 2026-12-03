@@ -1,0 +1,22 @@
+# ==============================================================================
+# CẤU HÌNH WSL2 TỐI ƯU CHO: Core i3-10105F (4C/8T) | 16GB RAM | SSD 300MB/s
+# Copy file này vào: C:\Users\Admin\.wslconfig
+# Sau đó chạy: wsl --shutdown trên PowerShell để áp dụng
+# ==============================================================================
+[wsl2]
+# Giới hạn trần RAM cho WSL2 (bao gồm cả Ubuntu + Docker Desktop).
+# Dự án thực tế chỉ tốn ~4GB (idle) đến ~6GB (peak), đặt trần 9GB để Windows
+# luôn có ít nhất 7GB RAM chạy mượt Antigravity IDE và trình duyệt.
+memory=9GB
+
+# Cấp 6/8 luồng CPU cho WSL2 (chừa 2 luồng riêng cho Windows UI không bị đơ khi Spark chạy)
+processors=6
+
+# Swap dự phòng trên SSD
+swap=6GB
+
+# Tự động trả lại RAM từ Linux về cho Windows ngay khi Spark/Airflow chạy xong job
+autoMemoryReclaim=gradual
+
+# Tăng tốc độ đọc/ghi ổ đĩa ảo VHDX của WSL2
+sparseVhd=true

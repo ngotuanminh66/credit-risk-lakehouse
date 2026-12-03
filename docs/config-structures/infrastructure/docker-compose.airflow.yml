@@ -1,0 +1,106 @@
+# ==============================================================================
+# AIRFLOW DOCKER COMPOSE (LocalExecutor + Webserver + Scheduler)
+# Lưu metadata vào schema `airflow_meta` bên trong database `dw`
+# Đặt tại: infrastructure/docker-compose.airflow.yml
+# ==============================================================================
+
+x-airflow-common:
+  &airflow-common
+  image: apache/airflow:2.9.2-python3.11
+  env_file:
+    - ../.env
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    # Trỏ thẳng vào database `dw` nhưng cô lập trong schema `airflow_meta`
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-de_admin}:${POSTGRES_PASSWORD:-de_password_2026}@postgres:5432/${DW_DB:-dw}?options=-csearch_path%3D${AIRFLOW_META_SCHEMA:-airflow_meta}
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    # Giới hạn concurrency để bảo vệ CPU i3-10105F & SSD 300MB/s
+    AIRFLOW__CORE__PARALLELISM: 2
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: 2
+    AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: 1
+    # Giảm số worker của Webserver từ 4 xuống 2 (tiết kiệm ~300MB RAM)
+    AIRFLOW__WEBSERVER__WORKERS: 2
+    # Giảm tần suất quét ổ đĩa của Scheduler (bảo vệ SSD SATA)
+    AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: 60
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: 120
+  volumes:
+    - ../pipeline/airflow/dags:/opt/airflow/dags
+    - ../pipeline/airflow/plugins:/opt/airflow/plugins
+    - ../pipeline/spark_jobs:/opt/airflow/spark_jobs
+    - ../pipeline/dbt_credit_dw:/opt/airflow/dbt_credit_dw
+    - ../pipeline/configs:/opt/airflow/configs
+    - airflow_logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - lakehouse-net
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. AIRFLOW INIT: Chạy 1 lần để migrate bảng vào schema `airflow_meta` và tạo user
+  # ----------------------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    container_name: crl-airflow-init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --firstname Data \
+          --lastname Engineer \
+          --role Admin \
+          --email admin@lakehouse.local \
+          --password admin
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # 2. AIRFLOW WEBSERVER (UI tại http://localhost:8080)
+  # ----------------------------------------------------------------------------
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: crl-airflow-webserver
+    command: webserver
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 650M
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # 3. AIRFLOW SCHEDULER (Kiêm thực thi task vì dùng LocalExecutor)
+  # ----------------------------------------------------------------------------
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: crl-airflow-scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          memory: 900M
+          cpus: '1.5'
+    restart: unless-stopped
+
+volumes:
+  airflow_logs:
+
+networks:
+  lakehouse-net:
+    external: true

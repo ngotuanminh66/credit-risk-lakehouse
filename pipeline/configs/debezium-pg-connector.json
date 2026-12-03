@@ -1,0 +1,22 @@
+{
+    "name": "core-banking-postgres-cdc",
+    "config": {
+        "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+        "tasks.max": "1",
+        "database.hostname": "postgres-oltp",
+        "database.port": "5432",
+        "database.user": "bank_admin",
+        "database.password": "bank_password",
+        "database.dbname": "core_banking",
+        "topic.prefix": "bank_cdc",
+        "plugin.name": "pgoutput",
+        "slot.name": "debezium_credit_slot",
+        "publication.name": "dbz_credit_publication",
+        "publication.autocreate.mode": "filtered",
+        "table.include.list": "public.system_state,public.staff,public.customers,public.customer_addresses,public.customer_employment,public.credit_assessments,public.accounts,public.loan_applications,public.loan_contracts,public.collaterals,public.collection_cases",
+        "snapshot.mode": "initial",
+        "decimal.handling.mode": "string",
+        "time.precision.mode": "connect",
+        "tombstones.on.delete": "false"
+    }
+}

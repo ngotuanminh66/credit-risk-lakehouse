@@ -1,0 +1,92 @@
+- Các quy tắc duyệt theo thứ tự (ngưỡng là giả định mô phỏng, đặt trong cấu hình):
+
+Không có nợ xấu: nhóm nợ xấu nhất của khách không vượt nhóm 2.
+Điểm đủ ngưỡng theo loại sản phẩm (ví dụ cao hơn với tín chấp).
+DTI không vượt ngưỡng (ví dụ 50%).
+Sản phẩm yêu cầu tài sản thế chấp thì phải có tài sản với giá trị định giá đủ so với số tiền vay (tỷ lệ tối đa so với giá trị tài sản là tham số).
+
+- Lịch trả nợ: công thức
+
+Giả định mô phỏng: lãi mỗi tháng bằng lãi năm chia 12 (một số sản phẩm thật tính theo số ngày thực), và làm tròn về đồng nguyên.
+
+Trả đều (annuity): PMT = P × r / (1 − (1+r)^(−n)) với r là lãi tháng. Mỗi kỳ: lãi bằng dư nợ đầu kỳ nhân r, gốc bằng PMT trừ lãi, và kỳ cuối trả hết gốc còn lại để tổng gốc đúng bằng số vay. Ví dụ tính được: vay 100.000.000, lãi 24%/năm, 12 kỳ cho PMT = 9.455.960; kỳ 1 lãi 2.000.000 và gốc 7.455.960; kỳ 2 lãi 1.850.881 và gốc 7.605.079; kỳ cuối tổng 9.455.957 (lệch 3 đồng so với PMT vì kỳ cuối bù làm tròn). Tổng gốc đúng 100.000.000, tổng lãi 13.471.517.
+
+Gốc đều (equal principal): mỗi kỳ gốc bằng số vay chia số kỳ, lãi tính trên dư nợ giảm dần. Ví dụ vay 300.000.000, lãi 9,5%/năm, 60 kỳ: gốc 5.000.000 mỗi kỳ, lãi kỳ 1 là 2.375.000 và kỳ 2 là 2.335.417.
+
+Simulator cần biết cách trả của từng sản phẩm (trả đều hay gốc đều). loan_products của bạn chưa có cột này, nên cần thêm hoặc đặt trong cấu hình.
+
+- Trả nợ
+
+Khách có một “hồ sơ hành vi” quyết định trả đúng hạn, trễ hay bỏ lỡ (mục 3). Mỗi lần trả thành công là một giao dịch cơ sở dữ liệu:
+
+Kiểm tra số dư. Không đủ thì lệnh trích nợ tự động thất bại, kỳ vẫn chưa trả (có thể thu thêm một khoản phí).
+Ghi giao dịch LOAN_REPAYMENT (ghi nợ, số âm) và trừ số dư.
+Phân bổ số tiền theo thứ tự cố định: kỳ cũ nhất trước; trong mỗi kỳ trả phạt, rồi lãi, rồi gốc (giả định mô phỏng). Mỗi kỳ được thanh toán là một dòng loan_repayments.
+Cập nhật principal_paid, interest_paid và trạng thái của các kỳ liên quan.
+Giảm outstanding_principal của hợp đồng đúng bằng tổng gốc đã trả.
+Khi mọi kỳ đã trả hết, hợp đồng chuyển sang CLOSED.
+
+Ví dụ phân bổ: khách trả 12.000.000 cho hai kỳ quá hạn. Kỳ 1 có phạt 110.000, lãi 2.000.000, gốc 7.455.960 (tổng 9.565.960). Số còn lại 2.434.040 vào kỳ 2: lãi 1.850.000 và gốc 584.040, kỳ 2 chuyển sang PARTIAL.
+
+- Quá hạn và batch cuối ngày (EOD)
+
+EOD chạy theo thứ tự này, và nên chạy độc quyền (không chạy cùng lúc với các luồng giao dịch):
+
+Đánh dấu kỳ quá hạn: kỳ có due_date nhỏ hơn ngày nghiệp vụ mà chưa trả đủ thì thành OVERDUE.
+Tính lãi phạt: mỗi ngày cộng thêm gốc quá hạn nhân lãi phạt năm chia 365 (giả định mô phỏng). Ví dụ gốc quá hạn 7.455.960, phạt 36%/năm, 15 ngày: 110.307. Cột phạt không có trong loan_schedules của bạn, nên cần thêm (penalty_accrued, penalty_paid), nếu không không có chỗ để đối soát tiền phạt.
+Tính số ngày quá hạn (DPD): DPD bằng ngày nghiệp vụ trừ ngày đến hạn của kỳ chưa trả cũ nhất, bằng 0 nếu không có kỳ nào quá hạn:
+
+- Cập nhật hợp đồng (days_past_due, debt_group) và customers.worst_debt_group bằng nhóm cao nhất trong các hợp đồng đang hoạt động của khách (về 1 nếu khách không còn khoản vay nào).
+- Tăng ngày nghiệp vụ lên một ngày.
+
+Khi khách trả hết khoản quá hạn, DPD tính lại và nhóm nợ giảm theo bảng quy tắc ngay lập tức. Đây là đơn giản hóa: theo mình nhớ, quy định thật có yêu cầu thời gian thử thách trước khi chuyển nhóm tốt hơn, và thường nhóm nợ xấu nhất của khách được áp cho các khoản còn lại của họ. Bạn nên kiểm tra thông tư hiện hành nếu muốn mô phỏng sát hơn, và có thể để thành phần mở rộng sau.
+
+- Thu hồi nợ
+
+Mở một collection_cases khi hợp đồng có DPD ít nhất 1, và nâng bậc theo DPD (giả định mô phỏng): nhắc nợ (khoảng 1–10 ngày), gọi điện (11–30), đến tận nơi (31–90), pháp lý (trên 90). Khách hứa trả thì status thành PROMISE_TO_PAY kèm promised_to_pay_date. Trả đúng hẹn thì đóng hồ sơ, thất hẹn thì giữ mở và có thể nâng bậc. Hồ sơ cũng đóng khi hợp đồng về DPD bằng 0 hoặc đã CLOSED. Cột assigned_officer của bạn là chuỗi tự do, nên đổi thành khóa ngoại assigned_staff_id trỏ tới staff.
+
+- Bút toán đảo
+
+Khi giao dịch bị hủy (ví dụ trích nhầm, trùng lặp, séc trả về), simulator không sửa dòng gốc mà làm:
+
+Chèn một dòng account_transactions loại REVERSAL (số ngược dấu, reversal_of_txn_id trỏ về dòng gốc) và cập nhật số dư.
+Chèn các dòng loan_repayments loại REVERSAL (các thành phần âm, reversal_of_id trỏ về dòng gốc).
+Hoàn lại các cột đã trả của kỳ và outstanding_principal, đồng thời đưa trạng thái kỳ về UNPAID, PARTIAL hoặc OVERDUE cho đúng.
+
+Một dòng chỉ được đảo một lần và không được đảo một bút toán đảo. Cần ràng buộc UNIQUE (reversal_of_id) và các CHECK về dấu, vì DBML bạn gửi không hiển thị các ràng buộc này.
+
+- Tất toán sớm
+
+Khách trả toàn bộ dư nợ gốc, lãi kỳ hiện tại tính theo ngày và phạt chưa trả (có thể thêm phí tất toán). Ghi dòng loan_repayments loại EARLY_SETTLEMENT (với schedule_id rỗng vì trải qua nhiều kỳ), đánh dấu các kỳ tương lai là đã tất toán, và đóng hợp đồng.
+
+
+* Hành vi khách hàng (để dữ liệu giống thật)
+
+Mỗi khách có một “hồ sơ hành vi” ẩn, lưu ở phía simulator, không đặt trong schema OLTP (hệ thống nguồn thật không biết khách sẽ hành xử thế nào). Các con số dưới đây là giả định, hãy hiệu chỉnh sao cho tỷ lệ quá hạn tổng thể gần mức 7% mà mô hình khối lượng giả định.
+
+Hồ sơ	Tỷ trọng ban đầu	Hành vi mỗi kỳ
+Tốt	khoảng 70%	Trả đúng hạn khoảng 97%, trễ 1–5 ngày khoảng 3%
+Thỉnh thoảng trễ	khoảng 20%	Đúng hạn khoảng 75%, trễ 3–20 ngày khoảng 25%, luôn trả bù
+Khó khăn	khoảng 8%	Đúng hạn khoảng 40%, trễ 10–60 ngày khoảng 40%, bỏ kỳ khoảng 20%
+Vỡ nợ	khoảng 2%	Trả vài kỳ rồi ngừng hẳn
+
+Hồ sơ có thể chuyển dần theo từng tháng (một chuỗi Markov đơn giản, ví dụ “tốt” chuyển sang “thỉnh thoảng trễ” với xác suất thấp, “khó khăn” có thể phục hồi hoặc chuyển sang “vỡ nợ”), nhờ đó nhóm nợ có đủ các lần chuyển nhóm để phân tích. Các phân phối khác cũng nên cấu hình được: số tiền vay (phân phối lệch phải), kỳ hạn, thu nhập, giờ phát sinh giao dịch (cao điểm giờ hành chính), và tỷ lệ phê duyệt.
+
+* Bất biến để simulator tự kiểm tra
+
+Chạy các kiểm tra này sau mỗi lần EOD, vì chúng đồng thời là mẫu cho đối soát hằng đêm:
+
+accounts.balance bằng balance_after của giao dịch mới nhất của tài khoản.
+Tổng principal_amount trong loan_repayments theo hợp đồng (cộng cả bút toán đảo) bằng disbursed_amount trừ outstanding_principal.
+Tổng gốc phải trả của mọi kỳ bằng disbursed_amount.
+Tổng các cột đã trả của từng kỳ bằng tổng các dòng loan_repayments gắn với kỳ đó.
+amount bằng tổng ba thành phần ở mọi dòng trả nợ.
+Mỗi hợp đồng đang hoạt động có đúng một nhóm nợ khớp với DPD của nó theo bảng quy tắc.
+customers.worst_debt_group bằng nhóm cao nhất trong các hợp đồng đang hoạt động của khách.
+
+* Giao dịch, khóa và thứ tự
+Một sự kiện nghiệp vụ là một giao dịch cơ sở dữ liệu (giải ngân, trả nợ, bút toán đảo đều viết nhiều bảng nên phải nguyên tử).
+Thứ tự khóa cố định, ví dụ khóa dòng tài khoản (SELECT ... FOR UPDATE) trước rồi mới đến hợp đồng, để tránh deadlock.
+Khóa chống ghi trùng: sinh txn_ref_no theo quy tắc xác định (ví dụ loại giao dịch, mã hợp đồng, số kỳ, số lần thử), để thử lại một giao dịch bị lỗi không tạo giao dịch trùng.
+Bắt đầu đơn luồng cho đúng, rồi mới thêm đồng thời như một núm gây rối.
+EOD độc quyền: dùng khóa tư vấn của Postgres (pg_advisory_lock) hoặc khung giờ không có giao dịch.

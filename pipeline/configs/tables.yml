@@ -1,0 +1,128 @@
+# FILE: pipeline/configs/tables.yml
+project: credit_risk_lakehouse
+default_lookback_hours: 2
+
+tables:
+  # ==========================================================================
+  # NHÓM 1: LOG-BASED CDC QUA DEBEZIUM & SPARK STRUCTURED STREAMING (10 BẢNG)
+  # ==========================================================================
+  system_state:
+    mode: cdc
+    kafka_topic: bank_cdc.public.system_state
+    primary_key: [state_id]
+
+  staff:
+    mode: cdc
+    kafka_topic: bank_cdc.public.staff
+    primary_key: [staff_id]
+    scd2_tracked_columns: [branch_id, role_code, status]
+
+  customers:
+    mode: cdc
+    kafka_topic: bank_cdc.public.customers
+    primary_key: [customer_id]
+    scd2_tracked_columns: [credit_score, worst_debt_group, kyc_status, customer_segment]
+    allow_hard_delete: true
+
+  customer_addresses:
+    mode: cdc
+    kafka_topic: bank_cdc.public.customer_addresses
+    primary_key: [address_id]
+    business_key: [customer_id]
+    allow_hard_delete: true
+
+  customer_employment:
+    mode: cdc
+    kafka_topic: bank_cdc.public.customer_employment
+    primary_key: [employment_id]
+    business_key: [customer_id]
+    scd2_tracked_columns: [monthly_income, employment_type, is_current]
+
+  credit_assessments:
+    mode: cdc
+    kafka_topic: bank_cdc.public.credit_assessments
+    primary_key: [assessment_id]
+    business_key: [customer_id]
+
+  accounts:
+    mode: cdc
+    kafka_topic: bank_cdc.public.accounts
+    primary_key: [account_id]
+    business_key: [customer_id]
+    reconcile_amount_col: balance
+
+  loan_applications:
+    mode: cdc
+    kafka_topic: bank_cdc.public.loan_applications
+    primary_key: [application_id]
+    business_key: [customer_id]
+    scd2_tracked_columns: [status, approved_amount]
+
+  loan_contracts:
+    mode: cdc
+    kafka_topic: bank_cdc.public.loan_contracts
+    primary_key: [loan_id]
+    business_key: [customer_id]
+    scd2_tracked_columns: [days_past_due, debt_group, status, annual_interest_rate]
+    reconcile_amount_col: outstanding_principal
+
+  collaterals:
+    mode: cdc
+    kafka_topic: bank_cdc.public.collaterals
+    primary_key: [collateral_id]
+    business_key: [loan_id]
+    scd2_tracked_columns: [appraised_value, status]
+    reconcile_amount_col: appraised_value
+
+  collection_cases:
+    mode: cdc
+    kafka_topic: bank_cdc.public.collection_cases
+    primary_key: [case_id]
+    business_key: [loan_id]
+    scd2_tracked_columns: [stage, assigned_staff_id, resolution_status]
+
+  # ==========================================================================
+  # NHÓM 2: BOUNDED INCREMENTAL LOAD QUA SPARK JDBC (3 BẢNG LỚN)
+  # ==========================================================================
+  loan_schedules:
+    mode: incremental
+    primary_key: [schedule_id]
+    partition_column: schedule_id
+    watermark_column: updated_at
+    lookback_hours: 2
+    reconcile_amount_col: principal_due
+
+  account_transactions:
+    mode: incremental
+    primary_key: [txn_id]
+    partition_column: txn_id
+    watermark_column: created_at
+    lookback_hours: 2
+    reconcile_amount_col: amount
+
+  loan_repayments:
+    mode: incremental
+    primary_key: [repayment_id]
+    partition_column: repayment_id
+    watermark_column: created_at
+    lookback_hours: 2
+    reconcile_amount_col: amount
+
+  # ==========================================================================
+  # NHÓM 3: FULL RELOAD MỖI NGÀY (4 BẢNG DANH MỤC THAM CHIẾU)
+  # ==========================================================================
+  provinces:
+    mode: full
+    primary_key: [province_code]
+
+  debt_group_rules:
+    mode: full
+    primary_key: [group_code]
+
+  branches:
+    mode: full
+    primary_key: [branch_id]
+
+  loan_products:
+    mode: full
+    primary_key: [product_id]
