@@ -1,9 +1,13 @@
+from datetime import datetime
 import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, "/opt/spark_jobs")
+
+from common.config_loader import get_dw_jdbc_config
+from common.etl_logger import log_batch_status
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
@@ -135,7 +139,7 @@ def start_cdc_table_stream(
         .withColumn("pk_value", get_json_object(col("active_json"), f"$.{pk_col}"))
         .withColumn("entity", lit(table_name))
         .withColumn("_batch_id", lit(batch_id))
-        .withColumn("_insert_ts", current_timestamp())
+        .withColumn("_ingest_ts", current_timestamp())
         .withColumn("ingest_date", date_format(current_timestamp(), "yyyy-MM-dd"))
         .withColumn("ingest_hour", date_format(current_timestamp(), "HH"))
         .select(
@@ -149,7 +153,7 @@ def start_cdc_table_stream(
             "kafka_partition",
             "kafka_offset",
             "_batch_id",
-            "_insert_ts",
+            "_ingest_ts",
             "ingest_date",
             "ingest_hour",
         )
@@ -166,44 +170,80 @@ def start_cdc_table_stream(
 
     if trigger_mode == "continuous":
         return writer.trigger(processingTime="30 seconds").start()
-    else:
-        return writer.trigger(availableNow=True).start()
 
+    return writer.trigger(availableNow=True).start()
+
+def _extract_processed_rows(query: StreamingQuery) -> int:
+    """Tổng số bản ghi đã xử lý trong lần chạy availableNow từ recentProgress."""
+    total = 0
+    for prog in query.recentProgress or []:
+        total += int(prog.get("numInputRows", 0))
+    return total
 
 if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "/opt/configs/tables.yml"
     batch_id = sys.argv[2] if len(sys.argv) > 2 else "manual_cdc_batch"
     trigger_mode = sys.argv[3] if len(sys.argv) > 3 else "available_now"
+    business_date = datetime.now().strftime("%Y-%m-%d")
 
     kafka_bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     print(f"Kafka Brokers: {kafka_bootstrap}")
 
     spark = build_spark_session("Credit_Lakehouse_CDC_Streaming_Raw")
     tables_config = load_tables_config(config_path)
+    dw_cfg = get_dw_jdbc_config()
 
-    cdc_tables = {
-        key: value
-        for key, value in tables_config["tables"].items()
-        if value.get("mode") == "cdc"
-    }
+    cdc_tables = {}
+
+    for key, value in tables_config["tables"].items():
+        if value.get("mode") == "cdc":
+            cdc_tables[key] = value
+
     print(f"CDC Tables: {cdc_tables}")
 
     queries = []
     for table_name, table_meta in cdc_tables.items():
-        print(f"Starting CDC stream for table: {table_name}")
-        q = start_cdc_table_stream(
-            spark,
-            kafka_bootstrap,
-            table_name,
-            table_meta,
-            batch_id,
-            trigger_mode,
-        )
-        queries.append(q)
+        try:
+            print(f"Starting CDC stream for table: {table_name}")
+            q = start_cdc_table_stream(
+                spark,
+                kafka_bootstrap,
+                table_name,
+                table_meta,
+                batch_id,
+                trigger_mode,
+            )
 
-    for q in queries:
-        print(f"Waiting for query {q.name} to complete")
-        q.awaitTermination()
+            if trigger_mode == "continuous":
+                queries.append(q)
+            else:
+                q.awaitTermination()
+                rows = _extract_processed_rows(q)
+                log_batch_status(
+                    dw_cfg,
+                    batch_id,
+                    table_name,
+                    "RAW",
+                    business_date,
+                    rows,
+                    "SUCCESS",
+                )
 
+            if trigger_mode == "continuous":
+                for q in queries:
+                    print(f"Waiting for query {q.name} to complete")
+                    q.awaitTermination()
+        except Exception as exc:
+            log_batch_status(
+                dw_cfg,
+                batch_id,
+                table_name,
+                "RAW",
+                business_date,
+                0,
+                "FAILED",
+                str(exc),
+            )
+            raise
     print("All CDC streams completed successfully")
     spark.stop()

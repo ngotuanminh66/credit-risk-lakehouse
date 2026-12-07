@@ -1,182 +1,182 @@
 # FILE: infrastructure/docker-compose.infra.yml
 services:
-    # 1. Unified PostgreSQL 16 Instance (Chứa cả 3 DB: core_banking, credit_dw, airflow_meta)
-    postgres:
-        image: postgres:16-alpine
-        container_name: credit-postgres
-        ports:
-            - "5432:5432"
-        environment:
-            POSTGRES_USER: postgres
-            POSTGRES_PASSWORD: root_password
-            POSTGRES_DB: postgres
-            TZ: Asia/Ho_Chi_Minh
-        command:
-            - "postgres"
-            - "-c"
-            - "wal_level=logical" ## WAL= Write Ahead Log: Ghi lại tất cả các thay đổi xảy ra với cơ sở dữ liệu (default là replica)
-            - "-c"
-            - "max_wal_senders=4"
-            - "-c"
-            - "max_replication_slots=4"
-            - "-c"
-            - "shared_buffers=128MB"
-            - "-c"
-            - "work_mem=16MB"
-            - "-c"
-            - "max_connections=100"
-        volumes:
-            - pg_unified_data:/var/lib/postgresql/data
-            - ./sql/01_init_oltp_17_tables.sql:/docker-entrypoint-initdb.d/01_init_oltp_17_tables.sql:ro
-            - ./sql/02_init_dw_schemas.sql:/docker-entrypoint-initdb.d/02_init_dw_schemas.sql:ro
-            - ./sql/03_init_airflow_meta.sql:/docker-entrypoint-initdb.d/03_init_airflow_meta.sql:ro
-        networks:
-            credit-lakehouse-net:
-                aliases:
-                    - postgres-oltp
-                    - postgres-dw
-        mem_limit: 512m
-        restart: unless-stopped
+  # 1. Unified PostgreSQL 16 Instance (Chứa cả 3 DB: core_banking, credit_dw, airflow_meta)
+  postgres:
+    image: postgres:16-alpine
+    container_name: credit-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: root_password
+      POSTGRES_DB: postgres
+      TZ: Asia/Ho_Chi_Minh
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical" ## WAL= Write Ahead Log: Ghi lại tất cả các thay đổi xảy ra với cơ sở dữ liệu (default là replica)
+      - "-c"
+      - "max_wal_senders=4"
+      - "-c"
+      - "max_replication_slots=4"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "max_connections=100"
+    volumes:
+      - pg_unified_data:/var/lib/postgresql/data
+      - ./sql/01_init_oltp_17_tables.sql:/docker-entrypoint-initdb.d/01_init_oltp_17_tables.sql:ro
+      - ./sql/02_init_dw_schemas.sql:/docker-entrypoint-initdb.d/02_init_dw_schemas.sql:ro
+      - ./sql/03_init_airflow_meta.sql:/docker-entrypoint-initdb.d/03_init_airflow_meta.sql:ro
+    networks:
+      credit-lakehouse-net:
+        aliases:
+          - postgres-oltp
+          - postgres-dw
+    mem_limit: 512m
+    restart: unless-stopped
 
-    # 2. Apache Kafka KRaft (Segment 10MB theo tỉ lệ 1:1000)
-    kafka:
-        image: apache/kafka:3.7.0
-        container_name: credit-kafka-kraft
-        ports:
-            - "9092:9092"
-            - "29092:29092"
-        environment:
-            KAFKA_NODE_ID: 1
-            KAFKA_PROCESS_ROLES: broker,controller
-            KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
-            KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
-            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-            KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-            KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-            KAFKA_LOG_SEGMENT_BYTES: 10485760
-            KAFKA_LOG_RETENTION_BYTES: 209715200
-            KAFKA_LOG_RETENTION_HOURS: 24
-            KAFKA_HEAP_OPTS: "-Xmx512M -Xms256M"
-        volumes:
-            - kafka_data:/tmp/kraft-combined-logs
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 640m
-        restart: unless-stopped
+  # 2. Apache Kafka KRaft (Segment 10MB theo tỉ lệ 1:1000)
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: credit-kafka-kraft
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_SEGMENT_BYTES: 10485760
+      KAFKA_LOG_RETENTION_BYTES: 209715200
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_HEAP_OPTS: "-Xmx512M -Xms256M"
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 640m
+    restart: unless-stopped
 
-    # 3. Debezium Kafka Connect (Đọc WAL từ DB core_banking)
-    debezium-connect:
-        image: quay.io/debezium/connect:2.6
-        container_name: credit-debezium-connect
-        ports:
-            - "8083:8083"
-        depends_on:
-            - kafka
-            - postgres
-        environment:
-            BOOTSTRAP_SERVERS: kafka:9092
-            GROUP_ID: 1
-            CONFIG_STORAGE_TOPIC: connect_configs
-            OFFSET_STORAGE_TOPIC: connect_offsets
-            STATUS_STORAGE_TOPIC: connect_statuses
-            CONFIG_STORAGE_REPLICATION_FACTOR: 1
-            OFFSET_STORAGE_REPLICATION_FACTOR: 1
-            STATUS_STORAGE_REPLICATION_FACTOR: 1
-            HEAP_OPTS: "-Xmx512M -Xms256M"
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 640m
-        restart: unless-stopped
+  # 3. Debezium Kafka Connect (Đọc WAL từ DB core_banking)
+  debezium-connect:
+    image: quay.io/debezium/connect:2.6
+    container_name: credit-debezium-connect
+    ports:
+      - "8083:8083"
+    depends_on:
+      - kafka
+      - postgres
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: 1
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      HEAP_OPTS: "-Xmx512M -Xms256M"
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 640m
+    restart: unless-stopped
 
-    # 4. Hadoop HDFS NameNode (Block 1MB, Heap 256MB)
-    namenode:
-        image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
-        container_name: credit-hdfs-namenode
-        ports:
-            - "9870:9870"
-            - "9000:9000"
-        environment:
-            - CLUSTER_NAME=credit_lakehouse
-        env_file:
-            - ../pipeline/configs/hadoop.env
-        volumes:
-            - hdfs_namenode:/hadoop/dfs/name
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 384m
-        restart: unless-stopped
+  # 4. Hadoop HDFS NameNode (Block 1MB, Heap 256MB)
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: credit-hdfs-namenode
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    environment:
+      - CLUSTER_NAME=credit_lakehouse
+    env_file:
+      - ../pipeline/configs/hadoop.env
+    volumes:
+      - hdfs_namenode:/hadoop/dfs/name
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 384m
+    restart: unless-stopped
 
-    # 5. Hadoop HDFS DataNode (Block 1MB, Heap 256MB)
-    datanode-1:
-        image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
-        container_name: credit-hdfs-datanode-1
-        ports:
-            - "9864:9864"
-        depends_on:
-            - namenode
-        env_file:
-            - ../pipeline/configs/hadoop.env
-        volumes:
-            - hdfs_datanode_1:/hadoop/dfs/data
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 512m
-        restart: unless-stopped
+  # 5. Hadoop HDFS DataNode (Block 1MB, Heap 256MB)
+  datanode-1:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: credit-hdfs-datanode-1
+    ports:
+      - "9864:9864"
+    depends_on:
+      - namenode
+    env_file:
+      - ../pipeline/configs/hadoop.env
+    volumes:
+      - hdfs_datanode_1:/hadoop/dfs/data
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 512m
+    restart: unless-stopped
 
-    datanode-2:
-        image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
-        container_name: credit-hdfs-datanode-2
-        ports:
-            - "9865:9864"
-        depends_on:
-            - namenode
-        env_file:
-            - ../pipeline/configs/hadoop.env
-        volumes:
-            - hdfs_datanode_2:/hadoop/dfs/data
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 512m
-        restart: unless-stopped
+  datanode-2:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: credit-hdfs-datanode-2
+    ports:
+      - "9865:9864"
+    depends_on:
+      - namenode
+    env_file:
+      - ../pipeline/configs/hadoop.env
+    volumes:
+      - hdfs_datanode_2:/hadoop/dfs/data
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 512m
+    restart: unless-stopped
 
-    # 6. Apache Spark Engine (Streaming & Batch)
-    spark:
-        hostname: spark
-        image: apache/spark:3.5.1-python3
-        container_name: credit-spark-engine
-        user: root
-        ports:
-            - "8080:8080"
-            - "4040:4040"
-        depends_on:
-            - namenode
-            - kafka
-        environment:
-            - SPARK_DAEMON_MEMORY=256m
-            - PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip@
-        command: >
-            /bin/bash -c "pip install pyyaml psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 768M --cores 3 && tail -f /dev/null"
-        volumes:
-            - ../pipeline/configs/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
-            - ../pipeline/spark_jobs:/opt/spark_jobs
-            - ../pipeline/configs:/opt/configs
-            - ./jars:/opt/jars
-        networks:
-            - credit-lakehouse-net
-        mem_limit: 2048m
-        restart: unless-stopped
+  # 6. Apache Spark Engine (Streaming & Batch)
+  spark:
+    hostname: spark
+    image: apache/spark:3.5.1-python3
+    container_name: credit-spark-engine
+    user: root
+    ports:
+      - "8080:8080"
+      - "4040:4040"
+    depends_on:
+      - namenode
+      - kafka
+    environment:
+      - SPARK_DAEMON_MEMORY=256m
+      - PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
+    command: >
+      /bin/bash -c "pip install psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
+    volumes:
+      - ../pipeline/configs/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ../pipeline/spark_jobs:/opt/spark_jobs
+      - ../pipeline/configs:/opt/configs
+      - ./jars:/opt/jars
+    networks:
+      - credit-lakehouse-net
+    mem_limit: 2048m
+    restart: unless-stopped
 
 volumes:
-    pg_unified_data:
-    kafka_data:
-    hdfs_namenode:
-    hdfs_datanode_1:
-    hdfs_datanode_2:
+  pg_unified_data:
+  kafka_data:
+  hdfs_namenode:
+  hdfs_datanode_1:
+  hdfs_datanode_2:
 
 networks:
-    credit-lakehouse-net:
-        name: credit-lakehouse-net
-        driver: bridge
+  credit-lakehouse-net:
+    name: credit-lakehouse-net
+    driver: bridge

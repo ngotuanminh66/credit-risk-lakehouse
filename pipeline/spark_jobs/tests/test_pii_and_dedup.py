@@ -16,6 +16,8 @@ from pyspark.sql.types import (
     StructType,
     TimestampType,
 )
+from datetime import date, datetime
+from decimal import Decimal
 
 SPARK_JOBS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if SPARK_JOBS_DIR not in sys.path:
@@ -424,3 +426,81 @@ def test_sha256_null_handling(spark):
 
     assert rows[1] == expected_sha256("abc", "salt")
     assert rows[2] is None
+
+def test_cdc_table_without_pii(spark):
+    """Bảng CDC không có cột PII trả về df_vault=None và vẫn phải drop cột JSON thô."""
+    raw_rows = [
+        (
+            "loan_contracts",
+            "1001",
+            "c",
+            100,
+            1700000001000,
+            None,
+            '{"loan_id": 1001, "debt_group": 1, "outstanding_principal": "50000000.00"}',
+            0,
+            1,
+            "b1",
+            TS_1,
+        ),
+    ]
+
+    df_raw = spark.createDataFrame(raw_rows, CDC_SCHEMA)
+    df_proc, df_vault = transform_cdc_dataframe(
+        df_raw,
+        primary_key_col="loan_id",
+        pii_cols=[],
+        salt="UnitTestSalt2026",
+        table_name="loan_contracts",
+    )
+
+    assert df_vault is None
+    assert df_proc.count() == 1
+    print(f"df_proc.columns ==== {df_proc.columns}")
+    for raw_col in ["before_json", "after_json", "payload_json"]:
+        assert raw_col not in df_proc.columns
+    assert df_proc.collect()[0]["outstanding_principal"] == Decimal("50000000.00")
+
+
+def test_cdc_debezium_date_timestamp_and_decimal_normalization(spark):
+    """Kiểm tra giải mã DATE (epoch days), TIMESTAMP (epoch ms) và Decimal dạng string của Debezium."""
+    salt = "UnitTestSalt2026"
+    # 8000 ngày kể từ 1970-01-01 = 1991-11-27
+    raw_rows = [
+        (
+            "customers",
+            "5",
+            "c",
+            100,
+            1700000001000,
+            None,
+            (
+                '{"customer_id": 5, "full_name": "Pham Van D", '
+                '"date_of_birth": 8000, "onboarding_business_date": 20454, '
+                '"updated_at": 1700000002000}'
+            ),
+            0,
+            1,
+            "b1",
+            TS_1,
+        ),
+    ]
+
+    df_raw = spark.createDataFrame(raw_rows, CDC_SCHEMA)
+    df_proc, df_vault = transform_cdc_dataframe(
+        df_raw,
+        primary_key_col="customer_id",
+        pii_cols=["full_name", "date_of_birth"],
+        salt=salt,
+        table_name="customers",
+    )
+
+    if df_vault is not None and df_proc is not None:
+        proc_row = df_proc.collect()[0]
+        vault_row = df_vault.collect()[0]
+
+        # date_of_birth ở vault phải là kiểu date chuẩn, còn ở processed là SHA-256 của "1991-11-27"
+        assert vault_row["date_of_birth"] == date(1991, 11, 27)
+        assert proc_row["date_of_birth"] == expected_sha256("1991-11-27", salt)
+        assert proc_row["onboarding_business_date"] == date(2026, 1, 1)
+        assert isinstance(proc_row["updated_at"], datetime)

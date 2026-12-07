@@ -172,3 +172,35 @@ CDC_SCHEMAS: dict[str, StructType] = {
         StructField("updated_at", LongType(), True),
     ]),
 }
+
+CDC_DATE_COLUMNS: dict[str, list[str]] = {
+    "system_state": ["current_business_date", "previous_business_date"],
+    "staff": ["hired_date"],
+    "customers": ["date_of_birth", "onboarding_business_date"],
+    "customer_addresses": [],
+    "customer_employment": [],
+    "credit_assessments": ["business_date"],
+    "accounts": ["opened_business_date"],
+    "loan_applications": ["applied_business_date", "decision_business_date"],
+    "loan_contracts": ["disbursement_business_date", "maturity_date"],
+    "collaterals": ["last_valuation_business_date"],
+    "collection_cases": [
+        "opened_business_date",
+        "promised_to_pay_date",
+        "closed_business_date",
+    ],
+}
+
+CDC_TIMESTAMP_COLUMNS: dict[str, list[str]] = {
+    "system_state": ["updated_at"],
+    "staff": ["created_at", "updated_at"],
+    "customers": ["created_at", "updated_at"],
+    "customer_addresses": ["created_at", "updated_at"],
+    "customer_employment": ["created_at", "updated_at"],
+    "credit_assessments": ["created_at", "updated_at"],
+    "accounts": ["created_at", "updated_at"],
+    "loan_applications": ["created_at", "updated_at"],
+    "loan_contracts": ["created_at", "updated_at"],
+    "collaterals": ["created_at", "updated_at"],
+    "collection_cases": ["created_at", "updated_at"],
+}
