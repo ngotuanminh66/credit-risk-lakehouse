@@ -11,12 +11,26 @@ sys.path.insert(0, "/opt/spark_jobs")
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
+from delta.tables import DeltaTable
 from common.spark_session import build_spark_session
 from common.config_loader import load_tables_config, get_oltp_jdbc_config, get_dw_jdbc_config
 from common.etl_logger import log_batch_status
 from common.cdc_schemas import CDC_SCHEMAS, CDC_DATE_COLUMNS, CDC_TIMESTAMP_COLUMNS
 
 DEFAULT_SALT = os.getenv("PII_HASH_SALT", "BankCreditRiskLakehouseSalt2026")
+# Chỉ cho phép ghi đè nếu event mới có (lsn, ts_ms, kafka_offset) lớn hơn bản đang lưu.
+# Dùng struct(...) để so sánh theo đúng thứ tự ưu tiên.
+CDC_NEWER_CONDITION = (
+    "struct("
+    "coalesce(s.change_seq_lsn, -1), "
+    "coalesce(s.source_ts_ms, -1), "
+    "coalesce(s.kafka_offset, -1)"
+    ") > struct("
+    "coalesce(t.change_seq_lsn, -1), "
+    "coalesce(t.source_ts_ms, -1), "
+    "coalesce(t.kafka_offset, -1)"
+    ")"
+)
 
 def fetch_pii_catalog_map(spark: SparkSession, oltp_cfg: dict) -> dict:
     """Đọc danh sách cột PII:high từ view public.v_pii_catalog trên core_banking."""
@@ -211,6 +225,73 @@ def transform_batch_dataframe(df_raw, primary_key_col: str, pii_cols: list[str],
 
     return df_processed, df_vault
 
+def merge_cdc_to_delta_silver(
+    spark: SparkSession,
+    df_src: DataFrame,
+    silver_path: str,
+    primary_key_col: str
+) -> None:
+    "Upsert dữ liệu CDC đã khử trùng vào bảng Delta Silver."
+    if not DeltaTable.isDeltaTable(spark, silver_path):
+        df_src.write.format("delta").mode("overwrite").save(silver_path)
+        return
+
+    (
+        DeltaTable.forPath(spark, silver_path)
+        .alias("t")
+        .merge(df_src.alias("s"), f"t.{primary_key_col} = s.{primary_key_col}")
+        .whenMatchedUpdateAll(condition=CDC_NEWER_CONDITION)
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+def merge_vault_to_delta(
+    spark: SparkSession,
+    df_proc: DataFrame,
+    df_vault: DataFrame | None,
+    vault_path: str,
+    primary_key_col: str,
+) -> None:
+    """
+    Cập nhật PII Vault dạng Delta:
+    1. Xóa cứng (GDPR) các khóa chính có is_deleted = True khỏi Vault.
+    2. Upsert các bản ghi còn hoạt động vào Vault.
+    """
+    if DeltaTable.isDeltaTable(spark, vault_path):
+        df_deleted_key = (
+            df_proc.filter(F.col("is_deleted") == F.lit(True))
+            .select(primary_key_col)
+            .distinct()
+        )
+
+        if not df_deleted_key.isEmpty():
+            (
+                DeltaTable.forPath(spark, vault_path)
+                .alias("t")
+                .merge(
+                    df_deleted_key.alias("d"),
+                    f"t.{primary_key_col} = d.{primary_key_col}"
+                )
+                .whenMatchedDelete()
+                .execute()
+            )
+
+    if df_vault is None or df_vault.isEmpty():
+        return
+
+    if not DeltaTable.isDeltaTable(spark, vault_path):
+        df_vault.write.format("delta").mode("overwrite").save(vault_path)
+        return
+
+    (
+        DeltaTable.forPath(spark, vault_path)
+        .alias("t")
+        .merge(df_vault.alias("s"), f"t.{primary_key_col} = s.{primary_key_col}")
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
 def run_for_table(
     spark: SparkSession,
     table_name: str,
@@ -225,7 +306,11 @@ def run_for_table(
     primary_key_col = table_meta["primary_key"][0]
     pii_cols = pii_map.get(table_name, [])
 
-    raw_path = f"hdfs://namenode:9000/datalake/raw/{"inc" if mode == 'incremental' else mode}/{table_name}"
+    raw_folder = "inc" if mode == 'incremental' else mode
+    raw_path = f"hdfs://namenode:9000/datalake/raw/{raw_folder}/{table_name}"
+
+    vault_path = f"hdfs://namenode:9000/datalake/pii_vault/{table_name}"
+    processed_path = f"hdfs://namenode:9000/datalake/processed/{table_name}"
 
     if dw_cfg:
         log_batch_status(
@@ -236,50 +321,102 @@ def run_for_table(
 
     try:
         if mode == "cdc":
-            df_raw = spark.read.parquet(raw_path).filter(F.col("ingest_date") <= F.lit(process_date))
-            if df_raw.isEmpty():
-                print(f"[SKIP] Chưa có sự kiện CDC <= {process_date} cho {table_name}")
+            # if not DeltaTable.isDeltaTable(spark, raw_path):
+            #     print(f"[SKIP] Chưa có bảng Delta Bronze cho {table_name} tại {raw_path}")
+
+            #     if dw_cfg:
+            #         log_batch_status(dw_cfg, batch_id, table_name, "PROCESSED", process_date, 0, "SUCCESS")
+            #     return
+
+            # silver_checkpoint_path = f"hdfs://namenode:9000/datalake/_checkpoints/processed_cdc/{table_name}"
+            # total_merged_rows = 0
+
+            # def _process_cdc_microbatch(batch_df: DataFrame, micro_batch_id: int) -> None:
+            #     nonlocal total_merged_rows
+            #     if batch_df.isEmpty():
+            #         return
+                
+            #     batch_spark = batch_df.sparkSession
+            #     df_proc, df_vault = transform_cdc_dataframe(
+            #         batch_df, 
+            #         primary_key_col, 
+            #         pii_cols, 
+            #         salt, 
+            #         table_name
+            #         )
+            #     df_proc = df_proc.cache()
+                
+            #     try:
+            #         batch_cnt = df_proc.count()
+            #         merge_cdc_to_delta_silver(batch_spark, df_proc, processed_path, primary_key_col)
+
+            #         if pii_cols:
+            #             merge_vault_to_delta(
+            #                 batch_spark, df_proc, df_vault, vault_path, primary_key_col
+            #             )
+
+            #         total_merged_rows += batch_cnt
+            #         print(
+            #             f"[DELTA MERGE] {table_name} | micro_batch={micro_batch_id} "
+            #             f"| merged_keys={batch_cnt}"
+            #         )
+            #     finally:
+            #         df_proc.unpersist()
+
+            # query = (
+            #     spark.readStream.format("delta")
+            #     .option("maxBytesPerTrigger", "32m")  # Giới hạn 32MB/batch để tránh OOM
+            #     .load(raw_path)
+            #     .writeStream.foreachBatch(_process_cdc_microbatch)
+            #     .option("checkpointLocation", silver_checkpoint_path)
+            #     .trigger(availableNow=True)
+            #     .start()
+            # )
+            # query.awaitTermination()
+
+            # print(
+            #     f"[=============PROCESSED DELTA] {table_name}: "
+            #     f"merged {total_merged_rows} keys -> {processed_path}"
+            # )
+            # if dw_cfg:
+            #     log_batch_status(
+            #         dw_cfg,
+            #         batch_id,
+            #         table_name,
+            #         "PROCESSED",
+            #         process_date,
+            #         total_merged_rows,
+            #         "SUCCESS",
+            #     )
+            return
+        else:
+            raw_partition_path = f"{raw_path}/ingest_date={process_date}"
+            try:
+                df_raw = spark.read.option("basePath", raw_path).parquet(raw_partition_path)
+            except Exception as exc:
+                print(f"[SKIP] Chưa có dữ liệu Raw cho {table_name} ({raw_partition_path}): {exc}")
                 if dw_cfg:
                     log_batch_status(
                         dw_cfg, batch_id, table_name, "PROCESSED", process_date, 0, "SUCCESS"
                     )
                 return
-        else:
-            raw_partition_path = f"{raw_path}/ingest_date={process_date}"
-            df_raw = spark.read.option("basePath", raw_path).parquet(raw_partition_path)
-            
-    except Exception as exc:
-        print(f"[=============SKIP] Không đọc được Raw cho {table_name} ({raw_partition_path}): {exc}")
-        if dw_cfg:
-            log_batch_status(
-                dw_cfg, batch_id, table_name, "PROCESSED", process_date, 0, "SUCCESS"
-            )
-        return
 
-    try:
-        if mode == "cdc":
-            df_proc, df_vault = transform_cdc_dataframe(df_raw, primary_key_col, pii_cols, salt, table_name)
-        else:
             df_proc, df_vault = transform_batch_dataframe(df_raw, primary_key_col, pii_cols, table_meta, salt)
+            if df_vault is not None:
+                df_vault = df_vault.withColumn("process_date", F.lit(process_date))
+                df_vault.write.mode("overwrite").partitionBy("process_date").parquet(vault_path)
+                print(f"[=============VAULT] Đã ghi idempotent PII cho {table_name} (process_date={process_date})")
 
-        vault_path = f"hdfs://namenode:9000/datalake/pii_vault/{table_name}"
-        processed_path = f"hdfs://namenode:9000/datalake/processed/{table_name}"
+            df_proc = df_proc.withColumn("process_date", F.lit(process_date))
+            df_proc.write.mode("overwrite").partitionBy("process_date").parquet(processed_path)
 
-        if df_vault is not None:
-            df_vault = df_vault.withColumn("process_date", F.lit(process_date))
-            df_vault.write.mode("overwrite").partitionBy("process_date").parquet(vault_path)
-            print(f"[=============VAULT] Đã ghi idempotent PII cho {table_name} (process_date={process_date})")
+            row_cnt = df_proc.count()
+            print(f"[=============PROCESSED] {table_name}: {row_cnt} dòng -> {processed_path}")
 
-        df_proc = df_proc.withColumn("process_date", F.lit(process_date))
-        df_proc.write.mode("overwrite").partitionBy("process_date").parquet(processed_path)
-
-        row_cnt = df_proc.count()
-        print(f"[=============PROCESSED] {table_name}: {row_cnt} dòng -> {processed_path}")
-
-        if dw_cfg:
-            log_batch_status(
-                dw_cfg, batch_id, table_name, "PROCESSED", process_date, row_cnt, "SUCCESS"
-            )
+            if dw_cfg:
+                log_batch_status(
+                    dw_cfg, batch_id, table_name, "PROCESSED", process_date, row_cnt, "SUCCESS"
+                )
     except Exception as exc:
         if dw_cfg:
             log_batch_status(

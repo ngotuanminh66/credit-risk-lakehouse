@@ -158,7 +158,7 @@ services:
       - SPARK_DAEMON_MEMORY=256m
       - PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
     command: >
-      /bin/bash -c "pip install psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
+      /bin/bash -c "pip install psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && pip install --no-cache-dir --no-deps delta-spark==3.2.1 && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
     volumes:
       - ../pipeline/configs/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
       - ../pipeline/spark_jobs:/opt/spark_jobs

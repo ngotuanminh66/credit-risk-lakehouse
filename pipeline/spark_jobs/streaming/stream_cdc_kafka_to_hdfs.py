@@ -161,7 +161,7 @@ def start_cdc_table_stream(
 
     writer = (
         df_parsed.writeStream.queryName(f"cdc_raw_{table_name}")
-        .format("parquet")
+        .format("delta")
         .outputMode("append")
         .option("path", hdfs_output_path)
         .option("checkpointLocation", hdfs_checkpoint_path)

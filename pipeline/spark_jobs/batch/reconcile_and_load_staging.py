@@ -19,6 +19,13 @@ def read_hdfs_parquet_safe(spark: SparkSession, path: str):
         print(f"[SKIP] Không đọc được đường dẫn {path}: {exc}")
         return None
 
+def read_hdfs_delta_safe(spark: SparkSession, path: str):
+    """Đọc bảng Delta từ HDFS; trả về None nếu chưa tồn tại."""
+    try:
+        return spark.read.format("delta").load(path)
+    except Exception as exc:
+        print(f"[SKIP] Không đọc được Delta {path}: {exc}")
+        return None
 
 def reconcile_casa_vs_repayments(spark: SparkSession, process_date: str) -> dict:
     """
@@ -90,11 +97,20 @@ def load_table_to_staging_and_vault(
     table_name: str,
     process_date: str,
     batch_id: str,
+    mode: str,
 ):
-    # 1. Nạp tầng PROCESSED -> staging.stg_{table_name}
-    proc_path = f"hdfs://namenode:9000/datalake/processed/{table_name}/process_date={process_date}"
-    df_proc = read_hdfs_parquet_safe(spark, proc_path)
+    if mode == "cdc":
+        proc_path = f"hdfs://namenode:9000/datalake/processed/{table_name}"
+        vault_path = f"hdfs://namenode:9000/datalake/pii_vault/{table_name}"
+        df_proc = read_hdfs_delta_safe(spark, proc_path)
+        df_vault = read_hdfs_delta_safe(spark, vault_path)
+    else:
+        proc_path = f"hdfs://namenode:9000/datalake/processed/{table_name}/process_date={process_date}"
+        vault_path = f"hdfs://namenode:9000/datalake/pii_vault/{table_name}/process_date={process_date}"
+        df_proc = read_hdfs_parquet_safe(spark, proc_path)
+        df_vault = read_hdfs_parquet_safe(spark, vault_path)
 
+    # 1. Nạp tầng PROCESSED -> staging.stg_{table_name}
     if df_proc is not None:
         log_batch_status(
             dw_cfg, batch_id, table_name, "STAGING", process_date, 0, "RUNNING"
@@ -114,15 +130,11 @@ def load_table_to_staging_and_vault(
             raise
 
     # 2. Nạp tầng PII_VAULT (nếu bảng có dữ liệu nhạy cảm) -> pii_vault.vault_{table_name}
-    vault_path = f"hdfs://namenode:9000/datalake/pii_vault/{table_name}/process_date={process_date}"
-    df_vault = read_hdfs_parquet_safe(spark, vault_path)
-
     if df_vault is not None:
         target_vault = f"pii_vault.vault_{table_name}"
         vault_cnt = df_vault.count()
         write_df_to_dw(df_vault, dw_cfg, target_vault)
         print(f"[PII VAULT DW] Đã cô lập {vault_cnt} dòng nhạy cảm -> {target_vault}")
-
 
 if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "/opt/configs/tables.yml"
@@ -137,7 +149,7 @@ if __name__ == "__main__":
     reconcile_casa_vs_repayments(spark, process_date)
 
     # Bước 2: Nạp toàn bộ các bảng trong tables.yml vào staging & pii_vault
-    # for tbl_name in cfg.get("tables", {}).keys():
-    #     load_table_to_staging_and_vault(spark, dw_cfg, tbl_name, process_date, batch_id)
+    # for tbl_name, tbl_conf in cfg.get("tables", {}).items():
+    #     load_table_to_staging_and_vault(spark, dw_cfg, tbl_name, process_date, batch_id, mode=tbl_conf["mode"])
 
     spark.stop()

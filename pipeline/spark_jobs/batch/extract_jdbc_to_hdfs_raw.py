@@ -61,7 +61,7 @@ def get_current_business_date(oltp_cfg: dict) -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 def get_saved_watermark(dw_config: dict, table_name: str) -> str:
-    query = f"(SELECT last_value, last_business_date FROM etl_control.watermark WHERE table_name = '{table_name}') as wm LIMIT 1"
+    query = f"SELECT last_value, last_business_date FROM etl_control.watermark WHERE table_name = %s LIMIT 1"
 
     import psycopg2
     
@@ -77,7 +77,7 @@ def get_saved_watermark(dw_config: dict, table_name: str) -> str:
     cursor = conn.cursor()
 
     try:
-        cursor.execute(query)
+        cursor.execute(query, (table_name,))
         rows = cursor.fetchone()
         if rows:
             return str(rows[0])
