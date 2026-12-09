@@ -3,7 +3,7 @@
     "venv": ".venv",
     "extraPaths": [
         "pipeline/spark_jobs",
+        "pipeline/airflow/plugins",
         "simulator"
     ]
 }
-

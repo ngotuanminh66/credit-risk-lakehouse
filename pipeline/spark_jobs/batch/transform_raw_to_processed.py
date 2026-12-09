@@ -321,73 +321,73 @@ def run_for_table(
 
     try:
         if mode == "cdc":
-            # if not DeltaTable.isDeltaTable(spark, raw_path):
-            #     print(f"[SKIP] Chưa có bảng Delta Bronze cho {table_name} tại {raw_path}")
+            if not DeltaTable.isDeltaTable(spark, raw_path):
+                print(f"[SKIP] Chưa có bảng Delta Bronze cho {table_name} tại {raw_path}")
 
-            #     if dw_cfg:
-            #         log_batch_status(dw_cfg, batch_id, table_name, "PROCESSED", process_date, 0, "SUCCESS")
-            #     return
+                if dw_cfg:
+                    log_batch_status(dw_cfg, batch_id, table_name, "PROCESSED", process_date, 0, "SUCCESS")
+                return
 
-            # silver_checkpoint_path = f"hdfs://namenode:9000/datalake/_checkpoints/processed_cdc/{table_name}"
-            # total_merged_rows = 0
+            silver_checkpoint_path = f"hdfs://namenode:9000/datalake/_checkpoints/processed_cdc/{table_name}"
+            total_merged_rows = 0
 
-            # def _process_cdc_microbatch(batch_df: DataFrame, micro_batch_id: int) -> None:
-            #     nonlocal total_merged_rows
-            #     if batch_df.isEmpty():
-            #         return
+            def _process_cdc_microbatch(batch_df: DataFrame, micro_batch_id: int) -> None:
+                nonlocal total_merged_rows
+                if batch_df.isEmpty():
+                    return
                 
-            #     batch_spark = batch_df.sparkSession
-            #     df_proc, df_vault = transform_cdc_dataframe(
-            #         batch_df, 
-            #         primary_key_col, 
-            #         pii_cols, 
-            #         salt, 
-            #         table_name
-            #         )
-            #     df_proc = df_proc.cache()
+                batch_spark = batch_df.sparkSession
+                df_proc, df_vault = transform_cdc_dataframe(
+                    batch_df, 
+                    primary_key_col, 
+                    pii_cols, 
+                    salt, 
+                    table_name
+                    )
+                df_proc = df_proc.cache()
                 
-            #     try:
-            #         batch_cnt = df_proc.count()
-            #         merge_cdc_to_delta_silver(batch_spark, df_proc, processed_path, primary_key_col)
+                try:
+                    batch_cnt = df_proc.count()
+                    merge_cdc_to_delta_silver(batch_spark, df_proc, processed_path, primary_key_col)
 
-            #         if pii_cols:
-            #             merge_vault_to_delta(
-            #                 batch_spark, df_proc, df_vault, vault_path, primary_key_col
-            #             )
+                    if pii_cols:
+                        merge_vault_to_delta(
+                            batch_spark, df_proc, df_vault, vault_path, primary_key_col
+                        )
 
-            #         total_merged_rows += batch_cnt
-            #         print(
-            #             f"[DELTA MERGE] {table_name} | micro_batch={micro_batch_id} "
-            #             f"| merged_keys={batch_cnt}"
-            #         )
-            #     finally:
-            #         df_proc.unpersist()
+                    total_merged_rows += batch_cnt
+                    print(
+                        f"[DELTA MERGE] {table_name} | micro_batch={micro_batch_id} "
+                        f"| merged_keys={batch_cnt}"
+                    )
+                finally:
+                    df_proc.unpersist()
 
-            # query = (
-            #     spark.readStream.format("delta")
-            #     .option("maxBytesPerTrigger", "32m")  # Giới hạn 32MB/batch để tránh OOM
-            #     .load(raw_path)
-            #     .writeStream.foreachBatch(_process_cdc_microbatch)
-            #     .option("checkpointLocation", silver_checkpoint_path)
-            #     .trigger(availableNow=True)
-            #     .start()
-            # )
-            # query.awaitTermination()
+            query = (
+                spark.readStream.format("delta")
+                .option("maxBytesPerTrigger", "32m")  # Giới hạn 32MB/batch để tránh OOM
+                .load(raw_path)
+                .writeStream.foreachBatch(_process_cdc_microbatch)
+                .option("checkpointLocation", silver_checkpoint_path)
+                .trigger(availableNow=True)
+                .start()
+            )
+            query.awaitTermination()
 
-            # print(
-            #     f"[=============PROCESSED DELTA] {table_name}: "
-            #     f"merged {total_merged_rows} keys -> {processed_path}"
-            # )
-            # if dw_cfg:
-            #     log_batch_status(
-            #         dw_cfg,
-            #         batch_id,
-            #         table_name,
-            #         "PROCESSED",
-            #         process_date,
-            #         total_merged_rows,
-            #         "SUCCESS",
-            #     )
+            print(
+                f"[=============PROCESSED DELTA] {table_name}: "
+                f"merged {total_merged_rows} keys -> {processed_path}"
+            )
+            if dw_cfg:
+                log_batch_status(
+                    dw_cfg,
+                    batch_id,
+                    table_name,
+                    "PROCESSED",
+                    process_date,
+                    total_merged_rows,
+                    "SUCCESS",
+                )
             return
         else:
             raw_partition_path = f"{raw_path}/ingest_date={process_date}"

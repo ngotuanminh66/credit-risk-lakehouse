@@ -64,7 +64,7 @@ services:
       - kafka_data:/tmp/kraft-combined-logs
     networks:
       - credit-lakehouse-net
-    mem_limit: 640m
+    mem_limit: 768m
     restart: unless-stopped
 
   # 3. Debezium Kafka Connect (Đọc WAL từ DB core_banking)
@@ -88,7 +88,7 @@ services:
       HEAP_OPTS: "-Xmx512M -Xms256M"
     networks:
       - credit-lakehouse-net
-    mem_limit: 640m
+    mem_limit: 768m
     restart: unless-stopped
 
   # 4. Hadoop HDFS NameNode (Block 1MB, Heap 256MB)
@@ -166,7 +166,7 @@ services:
       - ./jars:/opt/jars
     networks:
       - credit-lakehouse-net
-    mem_limit: 2048m
+    mem_limit: 2560m
     restart: unless-stopped
 
 volumes:
