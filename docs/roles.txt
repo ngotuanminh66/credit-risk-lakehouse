@@ -1,0 +1,27 @@
+# Tạo 2 user test (chạy 1 lần)
+docker exec -it credit-postgres psql -U postgres -d credit_dw -c "
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bi_test_user') THEN
+        CREATE USER bi_test_user WITH PASSWORD 'bi_pass' IN ROLE bi_analyst_role;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'auditor_test_user') THEN
+        CREATE USER auditor_test_user WITH PASSWORD 'auditor_pass' IN ROLE compliance_auditor_role;
+    END IF;
+END \$\$;
+GRANT CONNECT ON DATABASE credit_dw TO bi_analyst_role, compliance_auditor_role;
+"
+
+# Test 1: BI Analyst ĐỌC ĐƯỢC credit_marts (kỳ vọng: trả về số dòng > 0)
+docker exec -e PGPASSWORD=bi_pass -it credit-postgres psql -U bi_test_user -d credit_dw -c \
+  "SELECT COUNT(*) FROM credit_marts.fact_loan_daily_snapshot;"
+
+# Test 2: BI Analyst BỊ CHẶN khi đọc pii_vault (kỳ vọng: ERROR: permission denied for schema pii_vault)
+docker exec -e PGPASSWORD=bi_pass -it credit-postgres psql -U bi_test_user -d credit_dw -c \
+  "SELECT * FROM pii_vault.vault_customers LIMIT 3;"
+
+# Test 3: Compliance Auditor ĐỌC ĐƯỢC pii_vault (kỳ vọng: hiển thị full_name, national_id, phone_number gốc)
+docker exec -e PGPASSWORD=auditor_pass -it credit-postgres psql -U auditor_test_user -d credit_dw -c \
+  "SELECT customer_id, full_name, national_id, phone_number FROM pii_vault.vault_customers LIMIT 5;"
+
+

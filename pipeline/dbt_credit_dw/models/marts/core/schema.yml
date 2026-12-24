@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: dim_branches
+    columns:
+      - name: branch_id
+        tests: [not_null, unique]
+      - name: province_code
+        tests: [not_null]
+
+  - name: dim_loan_products
+    columns:
+      - name: product_id
+        tests: [not_null, unique]
+
+  - name: dim_customers_scd2
+    columns:
+      - name: customer_sk
+        tests: [not_null, unique]
+      - name: customer_id
+        tests: [not_null]
+      - name: worst_debt_group
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4, 5]
+              quote: false

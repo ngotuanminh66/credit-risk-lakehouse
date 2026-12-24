@@ -36,6 +36,7 @@ services:
           - postgres-oltp
           - postgres-dw
     mem_limit: 512m
+    shm_size: 256m
     restart: unless-stopped
 
   # 2. Apache Kafka KRaft (Segment 10MB theo tỉ lệ 1:1000)
@@ -145,7 +146,10 @@ services:
   # 6. Apache Spark Engine (Streaming & Batch)
   spark:
     hostname: spark
-    image: apache/spark:3.5.1-python3
+    # image: apache/spark:3.5.1-python3
+    build:
+      context: ../pipeline/spark_jobs
+      dockerfile: Dockerfile
     container_name: credit-spark-engine
     user: root
     ports:
@@ -158,7 +162,9 @@ services:
       - SPARK_DAEMON_MEMORY=256m
       - PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
     command: >
-      /bin/bash -c "pip install psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && pip install --no-cache-dir --no-deps delta-spark==3.2.1 && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
+      /bin/bash -c "/opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
+    # command: >
+    #   /bin/bash -c "pip insta ll psycopg2-binary && pip install pyyaml && pip install --no-cache-dir pytest chispa && pip install --no-cache-dir --no-deps delta-spark==3.2.0 && /opt/spark/sbin/start-master.sh -h spark && /opt/spark/sbin/start-worker.sh spark://spark:7077 --memory 1280M --cores 2 && tail -f /dev/null"
     volumes:
       - ../pipeline/configs/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
       - ../pipeline/spark_jobs:/opt/spark_jobs

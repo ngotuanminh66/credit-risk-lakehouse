@@ -12,14 +12,14 @@ from common.config_loader import (
 )
 from common.etl_logger import log_batch_status
 
-def get_db_info(dw_config: dict) -> dict:
-    url_parts = dw_config["url"].replace("jdbc:postgresql://", "").split("/")
+def get_db_info(dw_cfg: dict) -> dict:
+    url_parts = dw_cfg["url"].replace("jdbc:postgresql://", "").split("/")
     host_port = url_parts[0].split(":")
     host = host_port[0]
     port = int(host_port[1]) if len(host_port) > 1 else 5432
     dbname = url_parts[1]
     
-    props = dw_config["properties"]
+    props = dw_cfg["properties"]
     
     return {
         "host": host,
@@ -29,22 +29,24 @@ def get_db_info(dw_config: dict) -> dict:
         "password": props["password"]
     }
 
-def get_current_business_date(oltp_cfg: dict) -> str:
-    """
-    Lấy business_date hiện tại từ bảng public.system_state trong OLTP.
-    """
-
-    db_info = get_db_info(oltp_cfg)
-
+def _get_psycopg2_conn(db_info: dict):
     import psycopg2
-    
-    conn = psycopg2.connect(
+    return psycopg2.connect(
         host=db_info["host"],
         port=db_info["port"],
         database=db_info["database"],
         user=db_info["user"],
         password=db_info["password"]
     )
+
+def get_current_business_date(oltp_cfg: dict) -> str:
+    """
+    Lấy business_date hiện tại từ bảng public.system_state trong OLTP.
+    """
+
+    db_info = get_db_info(oltp_cfg)
+    
+    conn = _get_psycopg2_conn(db_info)
     cursor = conn.cursor()
 
     try:
@@ -60,26 +62,18 @@ def get_current_business_date(oltp_cfg: dict) -> str:
         conn.close()
     return datetime.now().strftime("%Y-%m-%d")
 
-def get_saved_watermark(dw_config: dict, table_name: str) -> str:
-    query = f"SELECT last_value, last_business_date FROM etl_control.watermark WHERE table_name = %s LIMIT 1"
+def get_saved_watermark(dw_cfg: dict, table_name: str) -> str:
+    query = "SELECT last_value, last_business_date FROM etl_control.watermark WHERE table_name = %s LIMIT 1"
+    
+    db_info = get_db_info(dw_cfg)
+    conn = _get_psycopg2_conn(db_info)
 
-    import psycopg2
-    
-    db_info = get_db_info(dw_config)
-    
-    conn = psycopg2.connect(
-        host=db_info["host"],
-        port=db_info["port"],
-        database=db_info["database"],
-        user=db_info["user"],
-        password=db_info["password"]
-    )
     cursor = conn.cursor()
 
     try:
         cursor.execute(query, (table_name,))
         rows = cursor.fetchone()
-        if rows:
+        if rows and rows[0] is not None:
             return str(rows[0])
     except Exception as e:
         print(f"Error getting watermark for table {table_name}: {e}")
@@ -94,20 +88,11 @@ def upsert_watermark(dw_cfg: dict, table_name: str, mode: str, new_watermark_val
     Ghi đè hoặc cập nhật mốc watermark mới nhất vào bảng etl_control.watermark trong DW.
     Sử dụng lệnh UPSERT (INSERT ... ON CONFLICT DO UPDATE).
     """
-    import psycopg2
-    
     db_info = get_db_info(dw_cfg)
-    
-    conn = psycopg2.connect(
-        host=db_info["host"],
-        port=db_info["port"],
-        database=db_info["database"],
-        user=db_info["user"],
-        password=db_info["password"]
-    )
+    conn = _get_psycopg2_conn(db_info)
 
     cursor = conn.cursor()
-    
+
     try:
         upsert_query = """
             INSERT INTO etl_control.watermark (table_name, mode, last_value, last_business_date, last_batch_id, updated_at)
@@ -132,7 +117,7 @@ def upsert_watermark(dw_cfg: dict, table_name: str, mode: str, new_watermark_val
 def extract_incremental_table(
     spark: SparkSession,
     oltp_cfg: dict,
-    dw_config: dict,
+    dw_cfg: dict,
     table_name: str,
     table_meta: dict,
     interval_start: datetime,
@@ -149,7 +134,7 @@ def extract_incremental_table(
     log_batch_status(dw_cfg, batch_id, table_name, "RAW", ingest_date, 0, "RUNNING")
 
     try:
-        saved_wm_str = get_saved_watermark(dw_config, table_name)
+        saved_wm_str = get_saved_watermark(dw_cfg, table_name)
         saved_wm_dt = datetime.fromisoformat(saved_wm_str)
 
         # Nếu lần đầu chạy (watermark = 1970), quét toàn bộ lịch sử backfill tới interval_end;

@@ -1,0 +1,56 @@
+version: 2
+
+models:
+  - name: fact_loan_repayments
+    columns:
+      - name: repayment_id
+        tests: [not_null, unique]
+      - name: loan_id
+        tests: [not_null]
+      - name: customer_sk
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_customers_scd2')
+              field: customer_sk
+      - name: branch_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_branches')
+              field: branch_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_loan_products')
+              field: product_id
+
+  - name: fact_loan_daily_snapshot
+    columns:
+      - name: snapshot_key
+        tests: [not_null, unique]
+      - name: snapshot_date
+        tests: [not_null]
+      - name: loan_id
+        tests: [not_null]
+      - name: debt_group
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4, 5]
+              quote: false
+      - name: is_npl
+        tests: [not_null]
+      - name: branch_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_branches')
+              field: branch_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_loan_products')
+              field: product_id

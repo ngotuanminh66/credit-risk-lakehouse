@@ -415,3 +415,52 @@ BƯỚC 7: Orchestration bằng Apache Airflow (2 DAGs) & Đóng gói Portfolio
   + Repository hoàn chỉnh, sẵn sàng đưa vào CV ứng tuyển vị trí Data Engineer
 
     mảng Ngân hàng / Tài chính.
+
+
+| Nhóm bảng (`mode`) | Định dạng | Bản chất dữ liệu ở tầng Processed |
+| --- | --- | --- |
+| `cdc` (11 bảng) | Delta Lake | Trạng thái hiện tại toàn bảng (tích lũy qua Delta MERGE) |
+| `full` (4 bảng danh mục) | Parquet (`process_date=D`) | Snapshot toàn bảng tại ngày `D` |
+| `incremental` (3 bảng giao dịch/lịch trả nợ) | Parquet (`process_date=D`) | Chỉ chứa phần phát sinh/cập nhật trong ngày `D` (Daily Delta) |
+
+Cấu trúc thư mục pipeline/dbt_credit_dw/
+
+
+
+pipeline/dbt_credit_dw/
+├── dbt_project.yml
+├── profiles.yml
+├── macros/
+│   └── generate_schema_name.sql
+├── models/
+│   ├── staging/
+│   │   ├── sources.yml
+│   │   ├── schema.yml
+│   │   ├── stg_system_state.sql
+│   │   ├── stg_provinces.sql
+│   │   ├── stg_debt_group_rules.sql
+│   │   ├── stg_branches.sql
+│   │   ├── stg_loan_products.sql
+│   │   ├── stg_customers.sql
+│   │   ├── stg_customer_addresses.sql
+│   │   ├── stg_customer_employment.sql
+│   │   ├── stg_loan_contracts.sql
+│   │   ├── stg_collaterals.sql
+│   │   └── stg_loan_repayments.sql
+│   └── marts/
+│       ├── core/
+│       │   ├── schema.yml
+│       │   ├── dim_branches.sql
+│       │   ├── dim_loan_products.sql
+│       │   └── dim_customers_scd2.sql
+│       └── credit_risk/
+│           ├── schema.yml
+│           ├── fact_loan_repayments.sql
+│           └── fact_loan_daily_snapshot.sql
+├── snapshots/
+│   ├── snp_customers.sql
+│   ├── snp_loan_contracts.sql
+│   └── snp_customer_employment.sql
+└── tests/
+    ├── assert_repayment_components_balance.sql
+    └── assert_non_negative_provision.sql

@@ -54,12 +54,14 @@ services:
       - DBT_POSTGRES_PASSWORD=${DBT_POSTGRES_PASSWORD:-dw_password}
       - DBT_POSTGRES_SCHEMA=${DBT_POSTGRES_SCHEMA:-staging}
       - DBT_PROFILES_DIR=/opt/airflow/dbt_credit_dw
+      - DBT_LOG_PATH=/tmp/dbt_logs
+      - DBT_TARGET_PATH=/tmp/dbt_target
     command: >
       bash -c "
         airflow db migrate &&
         airflow users create --username admin --firstname Minh --lastname Ngo --role Admin --email admin@bank.vn --password admin || true &&
         airflow pools set spark_single_slot 1 'Chạy tuần tự các job Spark' &&
-        (airflow scheduler &) &&
+        (while true; do airflow scheduler; sleep 5; done &) &&
         exec airflow webserver
       "
     volumes:

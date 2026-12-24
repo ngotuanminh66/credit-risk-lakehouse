@@ -1,0 +1,25 @@
+version: 2
+
+sources:
+  - name: staging
+    database: credit_dw
+    schema: staging
+    tables:
+      - name: src_system_state
+      - name: src_provinces
+      - name: src_debt_group_rules
+      - name: src_branches
+      - name: src_loan_products
+      - name: src_staff
+      - name: src_customers
+      - name: src_customer_addresses
+      - name: src_customer_employment
+      - name: src_credit_assessments
+      - name: src_accounts
+      - name: src_loan_applications
+      - name: src_loan_contracts
+      - name: src_collaterals
+      - name: src_collection_cases
+      - name: src_loan_schedules
+      - name: src_account_transactions
+      - name: src_loan_repayments
