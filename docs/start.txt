@@ -1,0 +1,23 @@
+# 1. Tạo file .env từ mẫu và gắn đúng GID của docker.sock
+cp .env.example .env
+echo "DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)" >> .env
+
+# 2. Khởi động toàn bộ cụm Hạ tầng & Airflow
+make up
+
+# 3. Cài đặt môi trường ảo Python và chạy Backfill 12 tháng lịch sử OLTP
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+make sim-backfill
+make sim-check
+
+# 4. Đăng ký Debezium CDC Connector
+make init-cdc
+
+# 5. Chạy Unit Tests (Simulator Golden Tests + PySpark Chispa Tests)
+make sim-test
+make spark-test
+
+# 6. Mở Airflow Web UI tại http://localhost:8085 (admin / admin) và bật 3 DAG:
+#    - cdc_flush_kafka_to_raw_15m              (mỗi 15 phút)
+#    - hourly_credit_lakehouse_pipeline        (mỗi giờ)
+#    - nightly_maintenance_and_reconcile_dag   (02:00 hằng đêm)

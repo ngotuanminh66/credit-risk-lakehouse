@@ -46,3 +46,22 @@ down:
 clean:
 	docker compose down -v
 
+# 11. Chạy Unit Tests PySpark + Chispa trong container Spark
+spark-test:
+	docker exec -it credit-spark-engine pytest /opt/spark_jobs/tests/test_pii_and_dedup.py -v
+
+# 12. Chạy toàn bộ dbt (snapshot + run + test) trong container Airflow
+dbt:
+	docker exec -it credit-airflow-orchestrator bash -c \
+		"cd /opt/airflow/dbt_credit_dw && dbt snapshot --profiles-dir . && dbt run --profiles-dir . && dbt test --profiles-dir ."
+
+# 13. Chạy thủ công Nightly Reconciliation & Self-Healing
+reconcile:
+	docker exec -it credit-spark-engine /opt/spark/bin/spark-submit \
+		--master spark://spark:7077 /opt/spark_jobs/batch/reconcile_nightly_hash.py /opt/configs/tables.yml
+	docker exec -it credit-spark-engine python3 /opt/spark_jobs/batch/resync_mismatched_records.py /opt/configs/tables.yml
+
+# 14. Chạy thủ công HDFS Raw Compaction cho ngày hôm qua
+compact:
+	docker exec -it credit-spark-engine /opt/spark/bin/spark-submit \
+		--master spark://spark:7077 /opt/spark_jobs/batch/compact_hdfs_raw_files.py /opt/configs/tables.yml
